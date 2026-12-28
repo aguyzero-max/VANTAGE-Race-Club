@@ -112,6 +112,11 @@ export class UIManager {
     this._remapHandler = null;
 
     this.root = document.getElementById('ui');
+    // On-screen touch controls: one entry per finger (pointerId) holding a [data-touch] button.
+    this._touchPointers = new Map();
+    this.root.addEventListener('pointerdown', (e) => this._onTouchDown(e), { passive: false });
+    window.addEventListener('pointerup', (e) => this._onTouchUp(e));
+    window.addEventListener('pointercancel', (e) => this._onTouchUp(e));
     this.root.innerHTML = `
       <div id="topbar" class="topbar">
         <div class="brand-mini"><span class="brand-mark">V</span><span class="brand-text"><b>VANTAGE</b><small>RACE CLUB</small></span></div>
@@ -404,6 +409,28 @@ export class UIManager {
     }
   }
 
+  _onTouchDown(e) {
+    const el = e.target?.closest?.('[data-touch]');
+    if (!el) return;
+    e.preventDefault();
+    document.documentElement.classList.add('touch-ui');
+    const action = el.dataset.touch;
+    if (this._touchPointers.has(e.pointerId)) this._onTouchUp(e);
+    this._touchPointers.set(e.pointerId, { action, el });
+    el.classList.add('held');
+    try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    if (action === 'pause') { this.game._requestPause(); return; }
+    this.game.input.setTouch?.(action, true);
+  }
+
+  _onTouchUp(e) {
+    const rec = this._touchPointers.get(e.pointerId);
+    if (!rec) return;
+    this._touchPointers.delete(e.pointerId);
+    rec.el.classList.remove('held');
+    if (rec.action !== 'pause') this.game.input.setTouch?.(rec.action, false);
+  }
+
   _onClick(e) {
     if (this.loading || this.transitioning || this.splashing) return;
     const el = e.target.closest?.('[data-action]');
@@ -561,6 +588,7 @@ export class UIManager {
     this.hideModals();
     const save = this.save;
     const view = getVehicleView(save, save.selectedVehicle);
+    const touchUI = document.documentElement.classList.contains('touch-ui');
     const svg = [];
     this.screenRoot.innerHTML = `
       <section class="screen boot-screen active">
@@ -573,9 +601,9 @@ export class UIManager {
             <span>TIME ATTACK</span><span>MUSIC RALLY</span><span>VPI + VXP</span><span>7 VEHICLE CLASSES</span>
           </div>
           <button class="btn primary boot-enter" data-focus data-focus-key="boot:enter" data-action="enter" data-help="Enter the club. Audio starts after this press.">
-            <span>PRESS ENTER</span><small>or controller A</small>
+            <span>${touchUI ? 'TAP TO ENTER' : 'PRESS ENTER'}</span><small>${touchUI ? 'or press ENTER / controller A' : 'or controller A'}</small>
           </button>
-          <div class="boot-note"><span class="pad-dot"></span> ${view ? `${escapeHTML(view.name)} is waiting in the showroom` : 'Showroom ready'}  //  Controller-first</div>
+          <div class="boot-note"><span class="pad-dot"></span> ${view ? `${escapeHTML(view.name)} is waiting in the showroom` : 'Showroom ready'}  //  ${touchUI ? 'Touch, keys or controller' : 'Controller-first'}</div>
         </div>
       </section>`;
     this._renderChrome();
@@ -1670,6 +1698,19 @@ export class UIManager {
           <div class="speed-pedals"><span class="thr"><i id="hud-throttle"></i></span><span class="brk"><i id="hud-brake"></i></span></div>
         </div>
         <div class="hud-hint">W / RT THROTTLE &nbsp;•&nbsp; S / LT BRAKE &nbsp;•&nbsp; SPACE / A HANDBRAKE &nbsp;•&nbsp; R / Y RESET &nbsp;•&nbsp; ESC / START PAUSE</div>
+        <div class="touch-controls" id="touch-controls">
+          <div class="tc-steer">
+            <button class="tc-btn tc-left" data-touch="left" aria-label="Steer left">◀</button>
+            <button class="tc-btn tc-right" data-touch="right" aria-label="Steer right">▶</button>
+          </div>
+          <button class="tc-btn tc-reset" data-touch="reset" aria-label="Reset to track">↺</button>
+          <div class="tc-pedals">
+            <button class="tc-btn tc-hbrake" data-touch="handbrake" aria-label="Handbrake">DRIFT</button>
+            <button class="tc-btn tc-brake" data-touch="brake" aria-label="Brake">BRAKE</button>
+            <button class="tc-btn tc-gas" data-touch="throttle" aria-label="Throttle">GAS</button>
+          </div>
+          <button class="tc-btn tc-pause" data-touch="pause" aria-label="Pause"></button>
+        </div>
       </div>`;
   }
 

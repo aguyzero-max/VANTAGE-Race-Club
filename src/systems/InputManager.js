@@ -13,6 +13,8 @@ const KEY_TAB_NEXT = new Set(['KeyE', 'BracketRight']);
 export class InputManager {
   constructor() {
     this.keys = new Set();
+    // On-screen touch controls (race only): held state merged into getDrive().
+    this.touchCtl = { left: false, right: false, throttle: false, brake: false, handbrake: false, reset: false };
     this.events = [];
     this.phase = 'menu'; // 'menu' | 'pause' | 'race'
     this.connected = false;
@@ -36,7 +38,7 @@ export class InputManager {
     this._bound = true;
     window.addEventListener('keydown', (e) => this._onKeyDown(e));
     window.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
-    window.addEventListener('blur', () => { this.keys.clear(); });
+    window.addEventListener('blur', () => { this.keys.clear(); this.clearTouch(); });
     window.addEventListener('gamepadconnected', (e) => {
       this.connected = true;
       this.gamepadIndex = e.gamepad.index;
@@ -88,6 +90,17 @@ export class InputManager {
     this.events = [];
     this.navStick.x = 0; this.navStick.y = 0; this.navStick.nextTime = 0;
     if (phase === 'race') this.keys.clear();
+    this.clearTouch();
+  }
+
+  /** Set one on-screen touch control. action: left | right | throttle | brake | handbrake | reset. */
+  setTouch(action, pressed) {
+    if (!(action in this.touchCtl)) return;
+    this.touchCtl[action] = !!pressed;
+  }
+
+  clearTouch() {
+    for (const k of Object.keys(this.touchCtl)) this.touchCtl[k] = false;
   }
 
   /** Poll gamepads once per frame. Call before consuming menu events. */
@@ -212,11 +225,12 @@ export class InputManager {
     const pad = this._activePad();
     const deadzone = this.deadzone;
     const curve = this.steerCurve;
-    let steer = (this.keys.has(kb.right) || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has(kb.left) || this.keys.has('ArrowLeft') ? 1 : 0);
-    let throttle = (this.keys.has(kb.throttle) || this.keys.has('ArrowUp')) ? 1 : 0;
-    let brake = (this.keys.has(kb.brake) || this.keys.has('ArrowDown')) ? 1 : 0;
-    let handbrake = this.keys.has(kb.handbrake);
-    let reset = this.keys.has(kb.reset);
+    const touch = this.touchCtl;
+    let steer = (this.keys.has(kb.right) || this.keys.has('ArrowRight') || touch.right ? 1 : 0) - (this.keys.has(kb.left) || this.keys.has('ArrowLeft') || touch.left ? 1 : 0);
+    let throttle = (this.keys.has(kb.throttle) || this.keys.has('ArrowUp') || touch.throttle) ? 1 : 0;
+    let brake = (this.keys.has(kb.brake) || this.keys.has('ArrowDown') || touch.brake) ? 1 : 0;
+    let handbrake = this.keys.has(kb.handbrake) || touch.handbrake;
+    let reset = this.keys.has(kb.reset) || touch.reset;
     let padSteer = 0;
     if (pad) {
       const ax = pad.axes[0] || 0;

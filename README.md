@@ -34,6 +34,15 @@ In the garage, Q / E (or triggers) rotate the showroom camera. Keyboard bindings
 and steering curve are editable in Settings → Controls. The controller layout is fixed to the
 standard gamepad map.
 
+**Touch (first pass, for phones and tablets):** touch devices get on-screen race buttons —
+◀ ▶ steer at the bottom left, GAS / BRAKE / DRIFT at the bottom right, a reset button above
+the steering pad, and a pause button at the top centre. Every finger is tracked on its own,
+so you can steer and hold throttle at the same time. Menus, cards, settings rows and modals
+are tapped directly (settings rows step to the next value). The boot button reads
+TAP TO ENTER, the race HUD moves clear of the thumbs, and the music result buttons stay
+pinned at the bottom of the result sheet. Add `?touch=1` to the URL to show the touch UI in
+a desktop browser. Landscape is the intended play orientation; portrait works too.
+
 ## Main features
 
 - **Time Attack**: five circuits, countdown, laps, checkpoints, medals, personal bests,
@@ -135,6 +144,17 @@ flow with the rewritten audio system
 focus moves scroll the garage list and tab strip; tick-by-tick rolling of the reward VXP,
 result credits probe, top-bar credit balance and garage VPI after an upgrade; and production
 build.
+
+Touch controls (first pass) were tested in the preview browser with the touch UI forced on
+(`?touch=1`) at phone sizes (844×390 landscape, 390×844 and 360×740 portrait, 320×700, and
+1024×768 tablet): boot tap, main menu, Music Rally briefing and launch; on-screen buttons
+feed `input.getDrive()` (multi-touch pointer events: GAS + right steer reads throttle 1,
+steer 1; releasing one finger keeps the other), holding GAS drove the car to 22 km/h with
+the HUD speed matching, the pause button opened the pause modal and RESUME closed it, and a
+full Music Rally run reached the result screen with the pinned action buttons (RETRY
+restarted the race). Box checks at those sizes showed no overlap between touch buttons and
+HUD panels and no off-screen buttons. Not checked on a real phone, not with real
+multi-finger touch input, and not with Safari or iOS safe areas.
 
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the
