@@ -1,0 +1,108 @@
+# Audio files
+
+Every file listed in `src/data/audio.js` (and the Music Rally entries in `src/data/music.js`)
+is fetched and decoded once at boot before the title or menu music starts. Menu playback is
+gapless because decoded buffers are scheduled back to back on the Web Audio clock.
+
+## Supplied menu music (in `public/audio/menu/`)
+
+| File | Length | Role |
+| --- | --- | --- |
+| `titleintro.ogg` | 11.87 s | Loops on the title screen while the visitor stays there. |
+| `introtransistion.ogg` | 5.94 s | Plays on the first main-menu visit, straight after the current `titleintro` pass finishes. File name kept exactly as supplied. |
+| `titlemain.ogg` | 189.65 s | Plays straight after `introtransistion.ogg`, then loops for the rest of the session. |
+
+Sequence rules (implemented in `AudioManager.js`):
+
+1. **Title screen**: `titleintro.ogg` loops forever. Browsers block sound until the first key
+   press or click; the loop starts on that first input and is already playing if the browser
+   allowed autoplay.
+2. **First main-menu visit in a session**: pressing Enter lets the current `titleintro` pass
+   finish. `introtransistion.ogg` starts at the exact sample where it ends, and
+   `titlemain.ogg` starts at the exact sample where the transition ends. Then `titlemain` loops.
+3. **Later main-menu visits**: `titlemain.ogg` starts directly; the intro sequence is not
+   replayed. "First" means the first visit since the page was loaded, not the first visit ever.
+4. The intro chain is cancelled if the player leaves the main menu before `titlemain` begins.
+
+A browser that refuses OGG Vorbis (for example older Safari) falls back to the procedural
+track. Check the browser console or the Credits screen for the current list.
+
+## Room music (optional, not supplied yet)
+
+Each room (missions, time attack, garage, records, settings, credits) has a slot in
+`ROOM_MUSIC` in `src/data/audio.js`. Put a looping file under `public/audio/rooms/` and set:
+
+```js
+garage: { label: 'Garage', file: 'audio/rooms/garage.ogg', proc: 'menu' },
+```
+
+Until a room has a file, its procedural fallback track plays. This is automatic; no code
+changes are needed once the mapping is added.
+
+## Music Rally songs
+
+Add the file under `public/audio/` and list it in `src/data/music.js`. Preload checks each
+path in `files` in order. Current song:
+
+- `tabloidjargonpress` — **not supplied yet**. Candidate paths:
+  `audio/tabloidjargonpress.ogg`, then `audio/tabloidjargonpress.mp3`.
+  The mission runs on the clearly labelled live beat clock until one of these files exists.
+  Set `supplied: true` when the real file is in place so the briefing stops showing the
+  missing-asset notice.
+
+## Sound effects (supplied, in `public/sfx/`)
+
+All 23 supplied WAV files are mapped in `SFX_FILES` in `src/data/audio.js`, preloaded at boot,
+and played through the UI volume bus. Each entry also has a `gain` value that balances the
+recorded loudness of the file against the others. Only one instance of a given name plays at
+a time; a new trigger replaces the previous one.
+
+| Game event (`sfx` name) | File |
+| --- | --- |
+| Focus moves between items (`move`) | `selectmove.wav` |
+| Tab or category switch (`tab`) | `selectmove.wav` |
+| Scroll and ticking-number click (`tick`) | `scrollmoveclick.wav` |
+| Ordinary confirm (`confirm`) | `enter.wav` |
+| Back (`back`) | `normalback.wav` |
+| Blocked / not enough credits (`lock`, `error`) | `negative.wav` |
+| Positive confirmation — select car, change paint (`positive`) | `positive.wav` |
+| Controller or system notice (`message`) | `messgae.wav` |
+| Launch an event (`important`) | `importantenter.wav` |
+| Major room fades into view (`majorEnter`) | `MAJOREnter.wav` |
+| Main menu fades back into view (`majorBack`) | `majorback.wav` |
+| Ghost loaded for a run (`ghostIn`) | `ghostviewenter.wav` |
+| Live run abandoned with a ghost (`ghostOut`) | `ghostviewexit.wav` |
+| Upgrade purchased (`buy`) | `buy.wav` |
+| Vehicle unlocked (`unlock`) | `unlock.wav` |
+| S / SS / X / X+ vehicle unlocked (`rareUnlock`) | `rareunlock.wav` |
+| First-time mission completion (`achievement`) | `achivement.wav` |
+| Finish — normal or bronze/silver (`finish`) | `tier1championwin.wav` |
+| Finish — gold (`champion`) | `tier2championwin.wav` |
+| Bronze crowd reaction (`applause`) | `applaud.wav` |
+| Silver crowd reaction (`applauseBig`) | `majorapplaud.wav` |
+| Gold crowd reaction (`applauseHuge`) | `VERYbigapplaud.wav` |
+| Gold + new personal best (`applauseMax`) | `VERYVERYBIGStadiumApplaud.wav` |
+| Failed run crowd reaction (`boo`) | `crowdboo.wav` |
+| Reward chime (`cash`) | `buy.wav` |
+
+### `scrollmoveclick.wav` (the `tick` sound)
+
+This file is used for scrolling sequences and rolling numbers:
+
+- **List scrolling:** when a focus move scrolls a list or panel to reveal the next item,
+  one tick plays for each item passed (up to eight per move), spaced over the scroll.
+  Pointer hover and programmatic focus refreshes do not tick.
+- **Rolling numbers:** reward credits and VXP on the result screen, the top-bar credit
+  balance after purchases or rewards, and the VPI readouts after buying an upgrade roll
+  from the old value to the new value with an ease-out stop. Each step of the displayed
+  value plays a tick, so the clicks slow down and stop with the number. Large values
+  advance in tens or hundreds so the ticker stays readable.
+- Reduced-motion setting: numbers jump straight to the final value with no ticks.
+
+### Not supplied (synthesised at runtime)
+
+`countdown`, `go`, `checkpoint`, `collision`, `beat`, `beatAccent`, plus the engine, tyre,
+wind and ambience layers. Race music and rooms without a mapped track are also synthesised.
+
+To add another sound, put the file under `public/sfx/` and add `{ file, gain }` to
+`SFX_FILES`. Any name without a file keeps its built-in synthesised sound.

@@ -1,0 +1,2096 @@
+import { CONFIG, KEYBOARD_ACTIONS } from '../data/config.js';
+import { VEHICLES, VEHICLE_CLASSES, CLASS_BY_ID, VEHICLE_BY_ID } from '../data/vehicles.js';
+import { TRACKS, TRACK_BY_ID } from '../data/tracks.js';
+import { MISSIONS, MEDAL_LABEL, MEDAL_RANK } from '../data/missions.js';
+import { MUSIC_BY_ID } from '../data/music.js';
+import {
+  getVehicleView, getAllVehicleViews, getGarageStats, getXPInfo, isPaintUnlocked,
+  upgradeCost, nextTier, PROFILE_KEYS, PROFILE_LABELS, VEHICLE_CLASSES as CLASSES
+} from '../systems/VehicleSystem.js';
+import { buildTrackGeometry } from '../systems/TrackGeometry.js';
+import {
+  formatTime, formatTimeShort, formatScore, formatNumber, formatThreshold, formatDelta, formatDate,
+  escapeHTML, clamp, deepClone
+} from '../systems/utils.js';
+import { FocusManager } from './FocusManager.js';
+
+const CATEGORY_KEYS = Object.keys(CONFIG.categories);
+const MENU_ITEMS = [
+  { key: 'play', label: 'PLAY', sub: 'Event browser', help: 'Open the mission browser and choose your next challenge.' },
+  { key: 'garage', label: 'GARAGE', sub: 'Cars, VPI, VXP, upgrades', help: 'Inspect, select, paint and upgrade your vehicles.' },
+  { key: 'timeattack', label: 'TIME ATTACK', sub: 'Chase the clock', help: 'Set a class record with live ghost comparison.' },
+  { key: 'musicrally', label: 'MUSIC RALLY', sub: 'Race the rhythm', help: 'Music-driven missions. TabloidJargonPress // 133 BPM.' },
+  { key: 'records', label: 'RECORDS', sub: 'Bests, medals, leaderboards', help: 'Review personal bests, medals, garage progress and local leaderboards.' },
+  { key: 'settings', label: 'SETTINGS', sub: 'Graphics, audio, gameplay, controls', help: 'Tune graphics, audio, driving feel and controls.' },
+  { key: 'credits', label: 'CREDITS', sub: 'About this production', help: 'Read about the game, technology and asset status.' }
+];
+const RECORD_TABS = [
+  { id: 'bests', label: 'TIME ATTACK' },
+  { id: 'missions', label: 'MISSIONS' },
+  { id: 'vehicles', label: 'GARAGE' },
+  { id: 'leaderboards', label: 'LEADERBOARDS' },
+  { id: 'career', label: 'CAREER' }
+];
+const SETTINGS_TABS = [
+  { id: 'graphics', label: 'GRAPHICS' },
+  { id: 'audio', label: 'AUDIO' },
+  { id: 'gameplay', label: 'GAMEPLAY' },
+  { id: 'controls', label: 'CONTROLS' }
+];
+
+const miniCache = new Map();
+function getMiniPath(trackId) {
+  if (miniCache.has(trackId)) return miniCache.get(trackId);
+  const track = TRACK_BY_ID[trackId];
+  const geo = buildTrackGeometry(track, 96);
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const s of geo.samples) {
+    minX = Math.min(minX, s.pos.x); maxX = Math.max(maxX, s.pos.x);
+    minZ = Math.min(minZ, s.pos.z); maxZ = Math.max(maxZ, s.pos.z);
+  }
+  const map = (x, z) => [6 + ((x - minX) / (maxX - minX || 1)) * 108, 6 + ((z - minZ) / (maxZ - minZ || 1)) * 52];
+  const pts = geo.samples.map((s) => map(s.pos.x, s.pos.z));
+  const d = 'M ' + pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(' L ') + ' Z';
+  const start = pts[0];
+  const info = { d, start, length: Math.round(geo.length) };
+  miniCache.set(trackId, info);
+  return info;
+}
+
+function miniSvg(trackId, cls = '') {
+  const { d, start } = getMiniPath(trackId);
+  return `<svg class="track-mini ${cls}" viewBox="0 0 120 64" aria-hidden="true"><path d="${d}" /><circle cx="${start[0].toFixed(1)}" cy="${start[1].toFixed(1)}" r="2.4" /></svg>`;
+}
+
+function medalDot(medal) { return `<span class="medal-dot ${medal || 'none'}"></span>`; }
+function medalWord(medal) { return MEDAL_LABEL[medal || 'none'] || 'FINISH'; }
+function tierBadge(tier, cls = '') { return `<span class="tier-badge ${cls}" style="--tier:${tier.color}">${tier.id}</span>`; }
+function diffPips(difficultyId) {
+  const d = CONFIG.difficulty[difficultyId] || CONFIG.difficulty.beginner;
+  return `<span class="diff-pips" style="--dc:${d.color}" title="${d.label}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= d.level ? 'on' : ''}"></i>`).join('')}</span>`;
+}
+function categoryLabel(cat) { return CONFIG.categories[cat]?.label || cat; }
+function classLabel(id) { return CLASS_BY_ID[id]?.name || id; }
+function categoryBadge(cat) {
+  return `<span class="cat-badge cat-${cat}">${CONFIG.categories[cat]?.short || 'EV'}</span>`;
+}
+function scoreLabel(scoreType) {
+  return { time: 'TIME', drift: 'DRIFT SCORE', topSpeed: 'TOP SPEED', avgSpeed: 'AVG SPEED', musicScore: 'RALLY SCORE' }[scoreType] || 'SCORE';
+}
+
+export class UIManager {
+  constructor(game) {
+    this.game = game;
+    this.screen = 'boot';
+    this.hudActive = false;
+    this.loading = false;
+    this._creditsShown = null;
+    this.transitioning = false;
+    this._transitionEl = null;
+    this.remapping = null;
+    this.resultOpen = false;
+    this.pauseOpen = false;
+    this.compareOpen = false;
+    this.garageReturn = null;
+    this.garageFilter = 'all';
+    this.garagePreviewId = null;
+    this.missionCategory = 'all';
+    this.selectedMissionId = null;
+    this.selectedTrackId = TRACKS[0].id;
+    this.recordsTab = 'bests';
+    this.settingsTab = 'graphics';
+    this.lbTrackId = TRACKS[0].id;
+    this.lbClassId = 'street';
+    this.compareId = null;
+    this.raceParent = { type: 'missions', category: 'all', missionId: null, trackId: TRACKS[0].id };
+    this.currentHud = null;
+    this._hudFrame = 0;
+    this._lastConfirmAt = 0;
+    this._sectionTimer = null;
+    this._remapHandler = null;
+
+    this.root = document.getElementById('ui');
+    this.root.innerHTML = `
+      <div id="topbar" class="topbar">
+        <div class="brand-mini"><span class="brand-mark">V</span><span class="brand-text"><b>VANTAGE</b><small>RACE CLUB</small></span></div>
+        <div class="top-meta">
+          <div class="meta-pill"><span class="meta-label">CREDITS</span><b id="meta-credits">0</b></div>
+          <div class="meta-pill"><span class="meta-label">GARAGE</span><b id="meta-garage">0 / 0</b></div>
+          <div class="meta-pill pad-pill" id="meta-pad"><span class="pad-dot"></span><span id="meta-pad-text">KEYBOARD</span></div>
+        </div>
+      </div>
+      <main id="screen-root"></main>
+      <div id="hud-root"></div>
+      <div id="modal-root"></div>
+      <div id="remap-root"></div>
+      <div id="loading-root"></div>
+      <div id="transition-root"></div>
+      <div id="toast-root"></div>
+      <footer id="helpbar" class="helpbar">
+        <span id="help-context" class="help-context"></span>
+        <span id="help-keys" class="help-keys"></span>
+      </footer>`;
+    this.screenRoot = document.getElementById('screen-root');
+    this.hudRoot = document.getElementById('hud-root');
+    this.modalRoot = document.getElementById('modal-root');
+    this.remapRoot = document.getElementById('remap-root');
+    this.loadingRoot = document.getElementById('loading-root');
+    this.transitionRoot = document.getElementById('transition-root');
+    this.toastRoot = document.getElementById('toast-root');
+    this.focus = new FocusManager(this);
+    this.hudEl = null;
+
+    this.root.addEventListener('click', (e) => this._onClick(e));
+    this.root.addEventListener('pointerover', (e) => {
+      if (this.loading || this.transitioning || this.remapping) return;
+      const el = e.target.closest?.('[data-focus]');
+      if (el && el.getClientRects().length) this.focus.focus(el, { sound: false, scroll: false });
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const g = this.game.save.data.settings.graphics;
+      g.windowMode = document.fullscreenElement ? 'fullscreen' : 'windowed';
+      this.game.applySettings();
+      if (this.screen === 'settings' && !this.modalRoot.querySelector('.modal-layer.open')) {
+        this.showSettings('setting:graphics.windowMode');
+      }
+    });
+    this._renderChrome();
+  }
+
+  get save() { return this.game.save.data; }
+
+  // ---------------------------------------------------------------------------------------
+  // Chrome, toasts, loading, input
+  // ---------------------------------------------------------------------------------------
+  _renderChrome() {
+    const save = this.save;
+    const credits = document.getElementById('meta-credits');
+    const garage = document.getElementById('meta-garage');
+    if (credits) {
+      const target = save.credits;
+      if (this._creditsShown == null) {
+        credits.textContent = formatScore(target);
+        this._creditsShown = target;
+      } else if (this._creditsShown !== target) {
+        const from = this._creditsShown;
+        this._creditsShown = target;
+        this._rollNumber(credits, from, target, { duration: 700, format: formatScore });
+      }
+    }
+    if (garage) {
+      const owned = VEHICLES.filter((v) => save.vehicles[v.id]?.owned).length;
+      garage.textContent = `${owned} / ${VEHICLES.length}`;
+    }
+    const pad = document.getElementById('meta-pad');
+    const padText = document.getElementById('meta-pad-text');
+    if (pad && padText) {
+      pad.classList.toggle('online', !!this.game.input?.connected);
+      padText.textContent = this.game.input?.connected ? 'CONTROLLER ONLINE' : 'KEYBOARD';
+    }
+    this._refreshChromeVisibility();
+  }
+
+  _refreshChromeVisibility() {
+    const modalOpen = !!this.modalRoot.querySelector('.modal-layer.open');
+    this.root.classList.toggle('is-hud', this.hudActive);
+    this.root.classList.toggle('is-boot', this.screen === 'boot');
+    this.root.classList.toggle('no-chrome', modalOpen || this.loading || this.hudActive || this.screen === 'boot');
+  }
+
+  /**
+   * Roll a number from `from` to `to` with an ease-out stop. Every step the displayed value
+   * advances plays the short `tick` sound (scrollmoveclick), so the clicks slow to a stop
+   * with the number. Used for reward counters, the credit balance and VPI after upgrades.
+   */
+  _rollNumber(el, from, to, { duration = 900, format = (v) => String(v), prefix = '', suffix = '' } = {}) {
+    if (!el) return;
+    const delta = to - from;
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const token = (el._rollToken = (el._rollToken || 0) + 1);
+    if (!delta || reduce) {
+      el.textContent = `${prefix}${format(to)}${suffix}`;
+      return;
+    }
+    // One tick per step: larger values advance in tens/hundreds so the ticker stays readable.
+    const unit = Math.max(1, Math.pow(10, Math.max(0, Math.floor(Math.log10(Math.abs(delta))) - 2)));
+    const start = performance.now();
+    let lastUnits = 0;
+    el.textContent = `${prefix}${format(from)}${suffix}`;
+    const step = () => {
+      if (el._rollToken !== token) return;
+      const t = Math.min(1, (performance.now() - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const value = from + delta * eased;
+      const units = Math.floor(Math.abs(value - from) / unit);
+      if (units > lastUnits) {
+        lastUnits = units;
+        this.game.audio.sfx('tick');
+      }
+      if (t >= 1) {
+        el.textContent = `${prefix}${format(to)}${suffix}`;
+        return;
+      }
+      el.textContent = `${prefix}${format(Math.round(value))}${suffix}`;
+      setTimeout(step, 33);
+    };
+    setTimeout(step, 33);
+  }
+
+  updateHelp(el) {
+    if (this.hudActive) return;
+    const ctx = document.getElementById('help-context');
+    const keys = document.getElementById('help-keys');
+    if (!ctx || !keys) return;
+    let text = el?.dataset?.help || '';
+    if (!text) {
+      text = {
+        boot: 'Press ENTER or controller A to enter the club.',
+        main: 'Choose an option. The showroom stays live behind the menu.',
+        missions: 'Pick an event card to read the briefing. LB / RB switch category.',
+        garage: 'Pick a car to inspect it. LB / RB switch class. Q / E or triggers rotate the camera.',
+        timeattack: 'Pick a circuit. LB / RB step through tracks.',
+        records: 'LB / RB switch record tabs.',
+        settings: 'Use UP / DOWN to choose a row. LEFT / RIGHT changes its value.',
+        credits: 'Back returns to the main menu.'
+      }[this.screen] || '';
+    }
+    ctx.textContent = text;
+    const adjust = el?.dataset?.navAdjust === '1';
+    keys.innerHTML = adjust
+      ? '<kbd>◀</kbd><kbd>▶</kbd> CHANGE <span class="sep"></span> <kbd>A</kbd> INCREASE <span class="sep"></span> <kbd>B</kbd> BACK'
+      : '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> NAVIGATE <span class="sep"></span> <kbd>A</kbd> SELECT <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> TABS';
+  }
+
+  toast(message, kind = 'info', duration = 3000) {
+    if (!message) return;
+    const t = document.createElement('div');
+    t.className = `toast ${kind}`;
+    t.innerHTML = `<span class="toast-mark"></span><span>${escapeHTML(message)}</span>`;
+    this.toastRoot.appendChild(t);
+    while (this.toastRoot.children.length > 4) this.toastRoot.firstChild.remove();
+    setTimeout(() => {
+      t.classList.add('out');
+      setTimeout(() => t.remove(), 260);
+    }, duration);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Room transition overlay: black fade, hold, corner spinner, fade into the next room
+  // ---------------------------------------------------------------------------------------
+  beginRoomTransition() {
+    this.toastRoot.innerHTML = '';
+    if (this.remapRoot) this.remapRoot.innerHTML = '';
+    this.transitionRoot.innerHTML = '<div class="room-transition" id="room-transition" role="status" aria-live="polite"><div class="rt-spinner" aria-hidden="true"></div></div>';
+    this._transitionEl = document.getElementById('room-transition');
+  }
+
+  roomFadeOut(ms = 700) {
+    const el = this._transitionEl;
+    if (!el) return Promise.resolve();
+    return new Promise((resolve) => {
+      el.style.transition = 'none';
+      el.style.opacity = '0';
+      void el.offsetWidth; // commit the transparent start state before fading
+      el.classList.add('active');
+      el.style.transition = `opacity ${ms}ms ease`;
+      el.style.opacity = '1';
+      setTimeout(resolve, ms + 30);
+    });
+  }
+
+  roomShowSpinner() {
+    if (this._transitionEl) this._transitionEl.classList.add('spinner');
+  }
+
+  roomFadeIn(ms = 520) {
+    const el = this._transitionEl;
+    if (!el) return Promise.resolve();
+    return new Promise((resolve) => {
+      el.classList.remove('spinner');
+      el.style.transition = `opacity ${ms}ms ease`;
+      el.style.opacity = '0';
+      setTimeout(() => {
+        if (this._transitionEl === el) {
+          el.remove();
+          this._transitionEl = null;
+        }
+        resolve();
+      }, ms + 30);
+    });
+  }
+
+  showLoading(text = 'PREPARING GRID', sub = 'Building the circuit. This takes a moment.') {
+    this.loading = true;
+    this.loadingRoot.innerHTML = `<div class="loading-layer open"><div class="loading-box"><div class="loading-spinner"></div><span class="eyebrow">VANTAGE RACE CLUB</span><h2>${escapeHTML(text)}</h2><p>${escapeHTML(sub)}</p></div></div>`;
+    this._refreshChromeVisibility();
+  }
+
+  hideLoading() {
+    this.loading = false;
+    this.loadingRoot.innerHTML = '';
+    this._refreshChromeVisibility();
+  }
+
+  _showEl(el) { el?.classList.add('show'); }
+  _hideEl(el) { el?.classList.remove('show'); }
+
+  // ---------------------------------------------------------------------------------------
+  // Input events
+  // ---------------------------------------------------------------------------------------
+  handleInput(events) {
+    if (this.loading || this.transitioning) return;
+    if (this.remapping) {
+      for (const ev of events) if (ev.type === 'back') this._cancelRemap();
+      return;
+    }
+    for (const ev of events) {
+      if (ev.type === 'nav') {
+        if (this.hudActive) continue;
+        this.focus.move(ev.dir);
+      } else if (ev.type === 'confirm') {
+        if (this.hudActive) continue;
+        const now = performance.now();
+        if (now - this._lastConfirmAt < 170) continue;
+        this._lastConfirmAt = now;
+        this.focus.activate();
+      } else if (ev.type === 'back') {
+        this.handleBack();
+      } else if (ev.type === 'tab') {
+        this._handleTab(ev.dir);
+      }
+    }
+  }
+
+  handleBack() {
+    if (this.loading || this.transitioning || this.remapping || this.hudActive) return;
+    if (this.modalRoot.querySelector('.compare-layer.open')) { this.closeCompare(); return; }
+    if (this.modalRoot.querySelector('.pause-layer.open')) { this.game.resumeFromPause(); return; }
+    if (this.modalRoot.querySelector('.result-layer.open')) { this.game.returnToRaceParent('result'); return; }
+    if (this.screen === 'main' || this.screen === 'boot') return;
+    if (this.screen === 'garage' && this.garageReturn) { this.game.returnFromGarage(); return; }
+    this.game.audio.sfx('back');
+    this.game.showMain();
+  }
+
+  _handleTab(dir) {
+    if (this.loading || this.transitioning || this.remapping || this.hudActive) return;
+    if (this.modalRoot.querySelector('.modal-layer.open')) return;
+    if (this.screen === 'missions') {
+      const cats = ['all', ...CATEGORY_KEYS];
+      const idx = (cats.indexOf(this.missionCategory) + dir + cats.length) % cats.length;
+      this.game.openMissions(cats[idx], null);
+      this.game.audio.sfx('tab');
+    } else if (this.screen === 'garage') {
+      const classes = ['all', ...VEHICLE_CLASSES.map((c) => c.id)];
+      const idx = (classes.indexOf(this.garageFilter) + dir + classes.length) % classes.length;
+      this._setGarageFilter(classes[idx]);
+      this.game.audio.sfx('tab');
+    } else if (this.screen === 'timeattack') {
+      const idx = (TRACKS.findIndex((t) => t.id === this.selectedTrackId) + dir + TRACKS.length) % TRACKS.length;
+      this.game.openTimeAttack(TRACKS[idx].id);
+      this.game.audio.sfx('tab');
+    } else if (this.screen === 'records') {
+      const idx = (RECORD_TABS.findIndex((t) => t.id === this.recordsTab) + dir + RECORD_TABS.length) % RECORD_TABS.length;
+      this.recordsTab = RECORD_TABS[idx].id;
+      this.showRecords(`rtab:${this.recordsTab}`, true);
+      this.game.audio.sfx('tab');
+    } else if (this.screen === 'settings') {
+      const idx = (SETTINGS_TABS.findIndex((t) => t.id === this.settingsTab) + dir + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+      this.settingsTab = SETTINGS_TABS[idx].id;
+      this.showSettings(`stab:${this.settingsTab}`, true);
+      this.game.audio.sfx('tab');
+    }
+  }
+
+  _onClick(e) {
+    if (this.loading || this.transitioning) return;
+    const el = e.target.closest?.('[data-action]');
+    if (!el || el.hasAttribute('disabled')) return;
+    e.preventDefault();
+    this._handleAction(el.dataset.action, el.dataset, el);
+  }
+
+  _handleAction(action, data, el) {
+    const game = this.game;
+    switch (action) {
+      case 'enter': game.enterGame(); break;
+      case 'menu': game.handleMainMenu(data.menu); break;
+      case 'go-main': game.showMain(); break;
+      case 'boot-enter': game.enterGame(); break;
+      case 'mission-category': game.openMissions(data.cat, null); break;
+      case 'select-mission':
+        this.selectedMissionId = data.id;
+        game.syncMissionPreview();
+        this.showMissions(`mission:${data.id}`, true);
+        game.audio.sfx('move');
+        break;
+      case 'launch-mission': {
+        this.raceParent = { type: 'missions', category: this.missionCategory, missionId: this.selectedMissionId, trackId: null };
+        game.launchMission(this.selectedMissionId);
+        break;
+      }
+      case 'garage-from-mission': {
+        const m = game.missionManager.getMission(this.selectedMissionId);
+        const r = m?.vehicleRestrictions || {};
+        let filter = 'all';
+        if (r.vehicleId) filter = VEHICLE_BY_ID[r.vehicleId]?.class || 'all';
+        else if (Array.isArray(r.classes) && r.classes.length === 1) filter = r.classes[0];
+        game.openGarage({ type: 'missions', category: this.missionCategory, missionId: this.selectedMissionId }, { filterClass: filter });
+        break;
+      }
+      case 'select-track': game.openTimeAttack(data.id); break;
+      case 'launch-ta': {
+        this.raceParent = { type: 'timeattack', category: null, missionId: null, trackId: this.selectedTrackId };
+        game.launchTimeAttack(this.selectedTrackId);
+        break;
+      }
+      case 'garage-from-ta':
+        game.openGarage({ type: 'timeattack', category: null, missionId: null, trackId: this.selectedTrackId }, {});
+        break;
+      case 'garage-back': game.returnFromGarage(); break;
+      case 'garage-filter': this._setGarageFilter(data.class); game.audio.sfx('tab'); break;
+      case 'select-vehicle': {
+        const id = data.id;
+        const v = getVehicleView(this.save, id);
+        if (!v) break;
+        if (v.owned) {
+          this.save.selectedVehicle = id;
+          this.saveManagerSave();
+          this.garagePreviewId = null;
+          game.audio.sfx('positive');
+        } else {
+          this.garagePreviewId = id;
+          game.audio.sfx('tab');
+        }
+        this._renderGarage(`vehicle:${id}`);
+        game.syncShowroom(this.getGarageDisplayView(), 'garage');
+        this._renderChrome();
+        break;
+      }
+      case 'unlock-vehicle': {
+        const res = game.unlockVehicle(data.id);
+        if (res.ok) {
+          this.garagePreviewId = null;
+          this._renderGarage(`vehicle:${data.id}`);
+          game.syncShowroom(this.getGarageDisplayView(), 'garage');
+          this._renderChrome();
+          const newView = getVehicleView(this.save, data.id);
+          const rare = newView && ['S', 'SS', 'X', 'X+'].includes(newView.tier?.id);
+          game.audio.sfx(rare ? 'rareUnlock' : 'unlock');
+          this.toast(`${res.name} added to your garage. VPI ${res.vpi}.`, 'success');
+        } else {
+          game.audio.sfx('lock');
+          this.toast(res.message, 'error');
+        }
+        break;
+      }
+      case 'select-paint': {
+        const view = this.getGarageDisplayView();
+        const paint = CONFIG.paints.find((p) => p.id === data.paint);
+        if (!view || !paint) break;
+        if (!view.owned) { game.audio.sfx('lock'); this.toast('Unlock this vehicle before changing its paint.', 'error'); break; }
+        if (!isPaintUnlocked(this.save, view.id, paint)) { game.audio.sfx('lock'); this.toast(`${paint.name} unlocks at VXP level ${paint.level}.`, 'error'); break; }
+        this.save.vehicles[view.id].paint = paint.id;
+        this.saveManagerSave();
+        game.audio.sfx('positive');
+        this._renderGarage(`paint:${paint.id}`);
+        game.syncShowroom(this.getGarageDisplayView(), 'garage');
+        break;
+      }
+      case 'buy-upgrade': {
+        const view = this.getGarageDisplayView();
+        if (!view) break;
+        const res = game.buyUpgrade(view.id, data.upgrade);
+        if (res.ok) {
+          game.audio.sfx('buy');
+          this._renderGarage(`upgrade:${data.upgrade}`);
+          game.syncShowroom(this.getGarageDisplayView(), 'garage');
+          this._renderChrome();
+          // Roll the VPI readouts from the old value to the new one; each step ticks.
+          if (res.vpiAfter != null && res.vpiBefore != null && res.vpiAfter !== res.vpiBefore) {
+            this._rollNumber(this.screenRoot.querySelector('.vpi-number'), res.vpiBefore, res.vpiAfter, { duration: 900 });
+            this._rollNumber(this.screenRoot.querySelector('.garage-vpi-float b'), res.vpiBefore, res.vpiAfter, { duration: 900 });
+          }
+          this.toast(res.message, 'success');
+        } else {
+          game.audio.sfx('lock');
+          this.toast(res.message, 'error');
+        }
+        break;
+      }
+      case 'toggle-compare': this.openCompare(); break;
+      case 'cycle-compare': this._cycleCompare(Number(data.dir) || 1); break;
+      case 'close-compare': this.closeCompare(); break;
+      case 'records-tab':
+        this.recordsTab = data.tab;
+        this.showRecords(`rtab:${data.tab}`, true);
+        game.audio.sfx('tab');
+        break;
+      case 'lb-cycle': this._cycleLeaderboard(data.field, Number(data.dir) || 1); break;
+      case 'records-empty-cta': game.handleMainMenu(data.target); break;
+      case 'settings-tab':
+        this.settingsTab = data.tab;
+        this.showSettings(`stab:${data.tab}`, true);
+        game.audio.sfx('tab');
+        break;
+      case 'setting-adjust': this.adjustSetting(el, Number(data.dir) || 1); break;
+      case 'remap-key': this.startRemap(data.keyAction); break;
+      case 'reset-settings': game.resetSettings(); this.showSettings('setting:reset', true); this.toast('Settings restored to defaults.', 'success'); break;
+      case 'result-retry': game.retryLast(); break;
+      case 'result-continue': game.returnToRaceParent('result'); break;
+      case 'result-garage': game.openGarageFromResult(); break;
+      case 'result-menu': game.showMain(); break;
+      case 'pause-resume': game.resumeFromPause(); break;
+      case 'pause-restart': game.restartFromPause(); break;
+      case 'pause-quit': game.quitToRaceParent(); break;
+      case 'credits-back': game.showMain(); break;
+      default: break;
+    }
+  }
+
+  saveManagerSave() { this.game.saveManager.save(); }
+
+  // ---------------------------------------------------------------------------------------
+  // Boot + main menu
+  // ---------------------------------------------------------------------------------------
+  showBoot() {
+    this.hudActive = false;
+    this.screen = 'boot';
+    this.hideModals();
+    const save = this.save;
+    const view = getVehicleView(save, save.selectedVehicle);
+    const svg = [];
+    this.screenRoot.innerHTML = `
+      <section class="screen boot-screen active">
+        <div class="boot-veil"></div>
+        <div class="boot-content">
+          <div class="eyebrow">VANTAGE MOTORSPORT  //  SEASON 01</div>
+          <h1 class="boot-title"><span>VANTAGE</span><strong>RACE CLUB</strong></h1>
+          <p class="boot-tagline">Drive the line. Own the clock.</p>
+          <div class="boot-pillars">
+            <span>TIME ATTACK</span><span>MUSIC RALLY</span><span>VPI + VXP</span><span>7 VEHICLE CLASSES</span>
+          </div>
+          <button class="btn primary boot-enter" data-focus data-focus-key="boot:enter" data-action="enter" data-help="Enter the club. Audio starts after this press.">
+            <span>PRESS ENTER</span><small>or controller A</small>
+          </button>
+          <div class="boot-note"><span class="pad-dot"></span> ${view ? `${escapeHTML(view.name)} is waiting in the showroom` : 'Showroom ready'}  //  Controller-first</div>
+        </div>
+      </section>`;
+    this._renderChrome();
+    this.focus.refresh('boot:enter');
+  }
+
+  _mainMarkup() {
+    const save = this.save;
+    const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
+    const profileLevel = getXPInfo(save.stats.totalVxp || 0);
+    const next = nextTier(view.vpi);
+    return `
+      <section class="screen main-screen active">
+        <div class="main-hero">
+          <div class="eyebrow">VANTAGE MOTORSPORT  //  SEASON 01</div>
+          <h1 class="hero-title"><span class="title-thin">VANTAGE</span><span class="title-bold">RACE CLUB</span></h1>
+          <p class="hero-copy">Drive the line. Own the clock.</p>
+          <nav class="menu-list" aria-label="Main menu">
+            ${MENU_ITEMS.map((it, i) => `
+              <button class="menu-item ${it.key === 'play' ? 'primary' : ''}" data-focus data-focus-key="main:${it.key}" data-action="menu" data-menu="${it.key}" data-help="${escapeHTML(it.help)}">
+                <span class="menu-num">${String(i + 1).padStart(2, '0')}</span>
+                <span class="menu-label">${it.label}</span>
+                <span class="menu-sub">${it.sub}</span>
+                <span class="menu-arrow">→</span>
+              </button>`).join('')}
+          </nav>
+        </div>
+        <aside class="main-feature glass" style="--tier:${view.tier.color}">
+          <div class="mf-head"><span class="eyebrow">CURRENT MACHINE</span><span class="mf-licence">LICENCE LV ${profileLevel.level}</span></div>
+          <div class="mf-name">${escapeHTML(view.name)}</div>
+          <div class="mf-row"><span>${view.classInfo.name.toUpperCase()} CLASS</span>${tierBadge(view.tier)}<b>VPI ${view.vpi}</b></div>
+          <div class="mf-bar"><i style="width:${view.xpInfo.progress * 100}%"></i></div>
+          <div class="mf-foot"><span>VXP LV ${view.xpInfo.level} — ${view.xpInfo.name.toUpperCase()}</span><span>${formatScore(save.credits)} CR</span></div>
+          <div class="mf-next">${next ? `${next.min - view.vpi} VPI TO TIER ${next.id}` : 'MAXIMUM PERFORMANCE TIER'}</div>
+        </aside>
+      </section>`;
+  }
+
+  showMain() {
+    this.hudActive = false;
+    this.screen = 'main';
+    this.hideModals();
+    this.garageReturn = null;
+    this.garagePreviewId = null;
+    const save = this.save;
+    const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
+    this.game.syncShowroom(view, 'menu');
+    this.screenRoot.innerHTML = this._mainMarkup();
+    this._renderChrome();
+    this.focus.refresh('main:play');
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Missions
+  // ---------------------------------------------------------------------------------------
+  prepareMissionContext(category = 'all', missionId = null) {
+    this.missionCategory = (category === 'all' || CATEGORY_KEYS.includes(category)) ? category : 'all';
+    const list = this._missionList();
+    if (!list.length) {
+      this.missionCategory = 'all';
+    }
+    const all = this._missionList();
+    if (missionId && all.some((m) => m.id === missionId)) this.selectedMissionId = missionId;
+    else if (!this.selectedMissionId || !all.some((m) => m.id === this.selectedMissionId)) {
+      const unlocked = all.find((m) => m.unlocked) || all[0];
+      this.selectedMissionId = unlocked?.id || null;
+    }
+  }
+
+  _missionList() {
+    return MISSIONS
+      .filter((m) => this.missionCategory === 'all' || m.category === this.missionCategory)
+      .map((m) => this.game.missionManager.getMissionView(m));
+  }
+
+  _briefingFor(mission) {
+    const view = getVehicleView(this.save, this.save.selectedVehicle) || getVehicleView(this.save, 'falcon_s');
+    return { view, eligibility: this.game.missionManager.checkEligibility(mission, view) };
+  }
+
+  _missionCard(m, selected) {
+    const track = TRACK_BY_ID[m.track];
+    const mm = this.game.missionManager;
+    const best = m.progress.best !== null && m.progress.best !== undefined ? formatThreshold(m.progress.best, m.scoreType) : null;
+    const locked = !m.unlocked;
+    const req = m.vehicleRestrictions || {};
+    let vpiText = 'ANY VPI';
+    if (req.minimumVPI != null && req.maximumVPI != null) vpiText = `VPI ${req.minimumVPI}–${req.maximumVPI}`;
+    else if (req.minimumVPI != null) vpiText = `VPI ${req.minimumVPI}+`;
+    else if (req.maximumVPI != null) vpiText = `VPI ≤ ${req.maximumVPI}`;
+    const classText = req.vehicleId ? VEHICLE_BY_ID[req.vehicleId]?.name : (req.classes?.length ? req.classes.map(classLabel).join(' / ') : 'Open class');
+    return `
+      <button class="mission-card ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}" style="--accent:${track.accent}" data-focus data-focus-key="mission:${m.id}" data-action="select-mission" data-id="${m.id}" data-help="${escapeHTML(m.name)} — ${escapeHTML(CONFIG.categories[m.category].label)}. ${escapeHTML(m.unlocked ? (m.description || '') : m.lockReason)}">
+        <span class="mc-rail"></span>
+        <span class="mc-top">
+          ${categoryBadge(m.category)}
+          <span class="mc-cat">${categoryLabel(m.category)}</span>
+          ${diffPips(m.difficulty)}
+          <span class="mc-top-right">${locked ? '<span class="lock-chip">LOCKED</span>' : ''}${m.progress.rewardRank ? `<span class="done-chip">${medalDot(m.progress.bestMedal)} ${medalWord(m.progress.bestMedal)}</span>` : ''}</span>
+        </span>
+        <strong class="mc-name">${escapeHTML(m.name)}</strong>
+        <span class="mc-meta"><span>${escapeHTML(track.name)}</span><i></i><span>${escapeHTML(classText)}</span><i></i><span>${vpiText}</span></span>
+        <span class="mc-bottom">
+          <span class="mc-medals">${medalDot('bronze')} ${formatThreshold(m.medals.bronze, m.scoreType)}<span class="sep"></span>${medalDot('silver')} ${formatThreshold(m.medals.silver, m.scoreType)}<span class="sep"></span>${medalDot('gold')} ${formatThreshold(m.medals.gold, m.scoreType)}</span>
+          <span class="mc-best">${best ? `BEST ${best}` : (m.audio ? `${MUSIC_BY_ID[m.audio]?.bpm || '—'} BPM` : 'NO RECORD')}</span>
+        </span>
+      </button>`;
+  }
+
+  _briefingMarkup(mission, view, eligibility) {
+    const mm = this.game.missionManager;
+    const track = TRACK_BY_ID[mission.track];
+    const req = mission.vehicleRestrictions || {};
+    const reasonKinds = new Set(eligibility.reasons.map((r) => r.kind));
+    const classText = req.classes?.length ? req.classes.map(classLabel).join(' / ') : 'Any class';
+    const vpiText = req.minimumVPI != null && req.maximumVPI != null ? `${req.minimumVPI} – ${req.maximumVPI}`
+      : req.minimumVPI != null ? `${req.minimumVPI} or higher`
+      : req.maximumVPI != null ? `Up to ${req.maximumVPI}` : 'Any VPI';
+    const music = mission.audio ? MUSIC_BY_ID[mission.audio] : null;
+    const musicStats = music ? (() => {
+      const [num, den] = mission.timeSignature || music.timeSignature || [4, 4];
+      const beatMs = 60000 / (mission.bpm || music.bpm);
+      const measureMs = beatMs * num;
+      const measures = mission.rallyMeasures || music.defaultRallyMeasures;
+      const total = measureMs * measures;
+      return { num, den, beatMs, measureMs, measures, total, artist: music.title };
+    })() : null;
+    const unlockText = mission.unlock?.completedMissions ? `Complete ${mission.unlock.completedMissions} missions` : 'Open to all racers';
+    const unmetClass = reasonKinds.has('class') || reasonKinds.has('vehicle');
+    const unmetVpi = reasonKinds.has('vpi_min') || reasonKinds.has('vpi_max');
+    const unmetUnlock = reasonKinds.has('unlock');
+    const startLabel = !eligibility.eligible
+      ? (reasonKinds.has('unlock') ? 'EVENT LOCKED' : 'VEHICLE NOT ELIGIBLE')
+      : (mission.category === 'music_rally' ? 'START RALLY' : 'START EVENT');
+    const scoreName = scoreLabel(mission.scoreType);
+    return `
+      <div class="briefing-head">
+        <div><span class="eyebrow">EVENT BRIEFING</span><h3>${escapeHTML(mission.name)}</h3></div>
+        <div class="brief-tags">${categoryBadge(mission.category)}${diffPips(mission.difficulty)}</div>
+      </div>
+      <p class="brief-desc">${escapeHTML(mission.description)}</p>
+      <div class="brief-facts">
+        <div><small>CIRCUIT</small><b>${escapeHTML(track.name)}</b></div>
+        <div><small>FORMAT</small><b>${mission.category === 'music_rally' ? `${musicStats?.measures || 0} measures` : `${mission.laps} lap${mission.laps === 1 ? '' : 's'}`}</b></div>
+        <div><small>SCORING</small><b>${scoreName}</b></div>
+        <div><small>DIFFICULTY</small><b style="color:${CONFIG.difficulty[mission.difficulty].color}">${CONFIG.difficulty[mission.difficulty].label}</b></div>
+      </div>
+      <div class="req-list">
+        <div class="req-row ${unmetUnlock ? 'unmet' : ''}"><span>EVENT ACCESS</span><b>${escapeHTML(mission.unlocked ? 'Unlocked' : (mission.lockReason || unlockText))}</b></div>
+        <div class="req-row ${unmetClass ? 'unmet' : ''}"><span>REQUIRED CLASS</span><b>${escapeHTML(req.vehicleId ? VEHICLE_BY_ID[req.vehicleId]?.name || 'Specific vehicle' : classText)}</b></div>
+        <div class="req-row ${unmetVpi ? 'unmet' : ''}"><span>VPI WINDOW</span><b>${escapeHTML(vpiText)}</b></div>
+        <div class="req-row"><span>RECOMMENDED VPI</span><b>${mission.recommendedVPI != null ? mission.recommendedVPI : '—'}</b></div>
+      </div>
+      <div class="elig-box ${eligibility.eligible ? 'ok' : 'bad'}">
+        <div class="elig-title"><span class="elig-dot"></span>${eligibility.eligible ? 'VEHICLE ELIGIBLE' : 'ENTRY BLOCKED'}</div>
+        ${eligibility.eligible
+          ? `<p><b>${escapeHTML(view.name)}</b> • ${view.classInfo.name} class • VPI ${view.vpi} (${view.tier.id}) meets all requirements.</p>`
+          : `<p><b>${escapeHTML(view.name)}</b> cannot enter this event yet.</p><ul>${eligibility.reasons.map((r) => `<li><b>${escapeHTML(r.title)}</b> — ${escapeHTML(r.detail)}</li>`).join('')}</ul>`}
+      </div>
+      <div class="medal-panel">
+        <div class="medal-panel-title"><span>MEDAL TARGETS</span><span>${scoreName}</span></div>
+        <div class="medal-row"><span>${medalDot('bronze')}<b>BRONZE</b></span><span>${formatThreshold(mission.medals.bronze, mission.scoreType)}</span><em>${formatScore(mission.rewards.bronze)} CR</em></div>
+        <div class="medal-row"><span>${medalDot('silver')}<b>SILVER</b></span><span>${formatThreshold(mission.medals.silver, mission.scoreType)}</span><em>${formatScore(mission.rewards.silver)} CR</em></div>
+        <div class="medal-row"><span>${medalDot('gold')}<b>GOLD</b></span><span>${formatThreshold(mission.medals.gold, mission.scoreType)}</span><em>${formatScore(mission.rewards.gold)} CR</em></div>
+        <div class="reward-line"><span>BASE VXP</span><span>${formatScore(mission.vxp || 60)} VXP on a clean finish</span></div>
+      </div>
+      ${music ? `
+      <div class="music-box">
+        <div class="music-box-head"><span class="eyebrow">SOUNDTRACK // MUSIC RALLY</span><span class="bpm-badge">${mission.bpm || music.bpm} BPM</span></div>
+        <div class="music-stats">
+          <div><small>TIME SIGNATURE</small><b>${musicStats.num} / ${musicStats.den}</b></div>
+          <div><small>BEAT</small><b>${musicStats.beatMs.toFixed(2)} ms</b></div>
+          <div><small>MEASURE</small><b>${(musicStats.measureMs / 1000).toFixed(3)} s</b></div>
+          <div><small>RALLY LENGTH</small><b>${formatTime(musicStats.total).replace(/^00:/, '')}</b></div>
+        </div>
+        <div class="notice warn"><b>Soundtrack not supplied yet?</b> Put the song at <code>public/audio/tabloidjargonpress.ogg</code> (or <code>.mp3</code>); it is preloaded at boot. Until then the rally runs on a live beat clock at the configured BPM and clearly labels this on the HUD.</div>
+      </div>` : ''}
+      <div class="brief-actions">
+        <button class="btn primary ${eligibility.eligible ? '' : 'blocked'}" data-focus data-focus-key="brief:start" data-action="launch-mission" data-help="${eligibility.eligible ? 'Start this event with your selected vehicle.' : 'Entry blocked. Check the highlighted requirements, or change your vehicle in the garage.'}">
+          <span>${startLabel}</span><span class="btn-arrow">→</span>
+        </button>
+        <button class="btn secondary" data-focus data-focus-key="brief:garage" data-action="garage-from-mission" data-help="Go to the garage to pick or upgrade a vehicle for this event.">
+          <span>${eligibility.eligible ? 'CHANGE VEHICLE' : 'GO TO GARAGE'}</span>
+        </button>
+        ${mission.progress.rewardRank ? `<div class="brief-complete">${medalDot(mission.progress.bestMedal)} Current best medal: ${medalWord(mission.progress.bestMedal)} • ${mission.progress.completions || 0} completion${mission.progress.completions === 1 ? '' : 's'}</div>` : ''}
+      </div>`;
+  }
+
+  _missionMarkup() {
+    const list = this._missionList();
+    let mission = list.find((m) => m.id === this.selectedMissionId) || list[0];
+    if (!mission) return '';
+    this.selectedMissionId = mission.id;
+    const { view, eligibility } = this._briefingFor(mission);
+    const track = TRACK_BY_ID[mission.track];
+    const mm = this.game.missionManager;
+    return `
+      <section class="screen mission-screen active">
+        <div class="screen-head compact">
+          <div><span class="eyebrow">EVENT BROWSER</span><h2>MISSIONS</h2></div>
+          <div class="head-stats">
+            <div><small>EVENTS DONE</small><b>${this.save.stats.missionsCompleted || 0} <span>/ ${MISSIONS.length}</span></b></div>
+            <div><small>GOLD</small><b>${this.save.stats.gold || 0}</b></div>
+            <div><small>SILVER</small><b>${this.save.stats.silver || 0}</b></div>
+            <div><small>BRONZE</small><b>${this.save.stats.bronze || 0}</b></div>
+          </div>
+        </div>
+        <div class="category-tabs">
+          <button class="tab-chip ${this.missionCategory === 'all' ? 'active' : ''}" data-focus data-focus-key="mcat:all" data-action="mission-category" data-cat="all" data-help="Show every event in the browser.">ALL</button>
+          ${CATEGORY_KEYS.map((cat) => `<button class="tab-chip ${this.missionCategory === cat ? 'active' : ''}" data-focus data-focus-key="mcat:${cat}" data-action="mission-category" data-cat="${cat}" data-help="${escapeHTML(CONFIG.categories[cat].description)}">${CONFIG.categories[cat].label}</button>`).join('')}
+        </div>
+        <div class="mission-layout">
+          <div class="mission-list scroll-area">
+            ${list.map((m) => this._missionCard(m, m.id === mission.id)).join('')}
+          </div>
+          <div class="preview-window">
+            <div class="preview-tag"><span class="live-dot"></span>LIVE 3D TRACK PREVIEW</div>
+            <div class="track-hud glass" style="--accent:${track.accent}">
+              ${miniSvg(track.id)}
+              <div><span class="eyebrow">${escapeHTML(track.subtitle)}</span><b>${escapeHTML(track.name)}</b><small>${Math.round(getMiniPath(track.id).length)} m • ${track.laps} laps • ${track.atmosphere}</small></div>
+            </div>
+          </div>
+          <aside class="briefing glass scroll-area">
+            ${this._briefingMarkup(mission, view, eligibility)}
+          </aside>
+        </div>
+      </section>`;
+  }
+
+  showMissions(preferredKey = null, preserveFocus = false) {
+    this.hudActive = false;
+    this.screen = 'missions';
+    this.hideModals();
+    // Re-evaluate category list in case profile completion unlocks changed.
+    const list = this._missionList();
+    if (!list.some((m) => m.id === this.selectedMissionId)) this.selectedMissionId = list[0]?.id;
+    this.screenRoot.innerHTML = this._missionMarkup();
+    this._renderChrome();
+    this.game.syncMissionPreview();
+    const key = preferredKey || (preserveFocus ? this.focus.captureKey() : null);
+    this.focus.refresh(key || `mission:${this.selectedMissionId}`);
+    if (!key) this.focus.refresh(`mission:${this.selectedMissionId}`);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Garage
+  // ---------------------------------------------------------------------------------------
+  getGarageDisplayView() {
+    const save = this.save;
+    if (this.garagePreviewId) {
+      const v = getVehicleView(save, this.garagePreviewId);
+      if (v && !v.owned) return v;
+    }
+    return getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
+  }
+
+  _garageList() {
+    return getAllVehicleViews(this.save).filter((v) => this.garageFilter === 'all' || v.classId === this.garageFilter);
+  }
+
+  _setGarageFilter(classId) {
+    this.garageFilter = classId;
+    const list = this._garageList();
+    const current = this.getGarageDisplayView();
+    if (list.length && current && !list.some((v) => v.id === current.id)) {
+      const pick = list.find((v) => v.owned) || list[0];
+      if (pick.owned) {
+        this.save.selectedVehicle = pick.id;
+        this.garagePreviewId = null;
+        this.saveManagerSave();
+      } else {
+        this.garagePreviewId = pick.id;
+      }
+    }
+    this._renderGarage(`gfilter:${classId}`);
+    this.game.syncShowroom(this.getGarageDisplayView(), 'garage');
+    this._renderChrome();
+  }
+
+  _garageVehicleCard(v, displayId) {
+    const active = this.save.selectedVehicle === v.id && v.owned;
+    return `
+      <button class="vehicle-card ${v.id === displayId ? 'selected' : ''} ${active ? 'active' : ''} ${v.owned ? '' : 'locked'}" style="--tier:${v.tier.color};--accent:${v.classInfo.accent}" data-focus data-focus-key="vehicle:${v.id}" data-action="select-vehicle" data-id="${v.id}" data-help="${escapeHTML(v.name)} — ${v.classInfo.name} class. VPI ${v.vpi}, tier ${v.tier.id}. ${v.owned ? (v.tagline || '') : `Locked. Unlock for ${formatScore(v.unlockCost)} credits.`}">
+        <span class="vc-top"><strong>${escapeHTML(v.name)}</strong>${tierBadge(v.tier)}</span>
+        <span class="vc-mid"><span>${v.classInfo.name.toUpperCase()} CLASS</span><i></i><span>VPI ${v.vpi}</span></span>
+        <span class="vc-bot">
+          <span>VXP LV ${v.xpInfo.level} — ${v.xpInfo.name.toUpperCase()}</span>
+          <span class="vc-state">${!v.owned ? `LOCKED • ${formatScore(v.unlockCost)} CR` : active ? 'ACTIVE' : v.id === displayId ? 'PREVIEW' : 'IN GARAGE'}</span>
+        </span>
+      </button>`;
+  }
+
+  _garagePanelMarkup(v) {
+    const save = this.save;
+    const next = nextTier(v.vpi);
+    const profileRows = PROFILE_KEYS.map((key) => {
+      const val = v.profile[key];
+      const baseVal = v.baseProfile[key];
+      const delta = val - baseVal;
+      const deltaHtml = delta > 0.6 ? `<em class="up-delta">+${delta.toFixed(0)}</em>` : '';
+      return `<div class="stat-row"><span class="stat-label">${PROFILE_LABELS[key]}</span><span class="stat-track"><i style="width:${clamp(val, 0, 100).toFixed(1)}%"></i></span><b>${val.toFixed(0)}</b>${deltaHtml}</div>`;
+    }).join('');
+    const paintButtons = CONFIG.paints.map((p) => {
+      const unlocked = isPaintUnlocked(save, v.id, p);
+      const active = v.paintId === p.id;
+      return `<button class="paint-swatch ${active ? 'active' : ''} ${unlocked ? '' : 'locked'}" style="--sw:${p.hex};--sw-metal:${p.metalness}" data-focus data-focus-key="paint:${p.id}" data-action="select-paint" data-paint="${p.id}" aria-label="${escapeHTML(p.name)}${unlocked ? '' : ` (unlocks at VXP level ${p.level})`}" data-help="${escapeHTML(p.name)} — ${unlocked ? 'Available for this vehicle.' : `Unlocks when this vehicle reaches VXP level ${p.level}.`}"><span></span>${unlocked ? '' : `<small>L${p.level}</small>`}</button>`;
+    }).join('');
+    const upgradeKeys = Object.keys(CONFIG.upgrades);
+    const upgradeButtons = upgradeKeys.map((cat) => {
+      const cfg = CONFIG.upgrades[cat];
+      const level = v.upgrades[cat] || 0;
+      const maxed = level >= cfg.maxLevel;
+      const cost = maxed ? 0 : upgradeCost(v.base, cat, level);
+      const afford = save.credits >= cost;
+      const e = cfg.effect;
+      const effectBits = Object.entries(e).map(([k, val]) => {
+        const names = { accel: 'Accel', powerPct: 'Power', topSpeedPct: 'Top speed', steeringResponse: 'Response', grip: 'Grip', braking: 'Braking', driftGrip: 'Drift grip', steeringSensitivity: 'Steer', mass: 'Mass', massPct: 'Mass', downforce: 'Downforce', dragPct: 'Drag', driftStrength: 'Drift angle', driftInit: 'Drift entry' };
+        const pct = k.endsWith('Pct');
+        const vnum = pct ? `${val > 0 ? '+' : ''}${(val * 100).toFixed(1)}%` : `${val > 0 ? '+' : ''}${val}`;
+        return `${names[k] || k} ${vnum}`;
+      }).join(', ');
+      return `
+        <button class="upgrade-btn ${maxed ? 'maxed' : ''} ${!afford && !maxed ? 'short' : ''}" data-focus data-focus-key="upgrade:${cat}" data-action="buy-upgrade" data-upgrade="${cat}" data-help="${escapeHTML(cfg.name)} stage ${level}/${cfg.maxLevel}. ${maxed ? 'Fully upgraded.' : `Costs ${formatScore(cost)} credits.`} Each stage: ${escapeHTML(effectBits)}.">
+          <span class="up-name">${cfg.name}</span>
+          <span class="up-pips">${Array.from({ length: cfg.maxLevel }, (_, i) => `<i class="${i < level ? 'on' : ''}"></i>`).join('')}</span>
+          <span class="up-cost">${maxed ? 'MAX' : `${formatScore(cost)} CR`}</span>
+        </button>`;
+    }).join('');
+
+    return `
+      <div class="panel-scroll-top">
+        <div class="vpi-block" style="--tier:${v.tier.color}">
+          <div class="vpi-number-wrap"><span class="eyebrow">VEHICLE PERFORMANCE INDEX</span><div class="vpi-number">${v.vpi}</div></div>
+          <div class="vpi-side">${tierBadge(v.tier, 'large')}<span class="vpi-tier-name">TIER ${v.tier.id} // ${v.tier.label.toUpperCase()}</span><small>${next ? `${next.min - v.vpi} VPI to tier ${next.id}` : 'Top performance tier'}</small>${v.vpi !== v.baseVPI ? `<em class="vpi-delta">STOCK ${v.baseVPI} → ${v.vpi >= v.baseVPI ? '+' : ''}${v.vpi - v.baseVPI}</em>` : '<em class="vpi-stock">STOCK CONFIGURATION</em>'}</div>
+        </div>
+        <div class="panel-section-title"><span>PERFORMANCE PROFILE</span><span>0–100</span></div>
+        <div class="stat-list">${profileRows}</div>
+        <div class="panel-section-title"><span>VEHICLE EXPERIENCE</span><span>VXP DOES NOT CHANGE PERFORMANCE</span></div>
+        <div class="vxp-block">
+          <div class="vxp-top"><b>LEVEL ${v.xpInfo.level} — ${v.xpInfo.name.toUpperCase()}</b><span>${formatScore(v.xp)} VXP${v.xpInfo.nextThreshold ? ` / ${formatScore(v.xpInfo.nextThreshold)}` : ''}</span></div>
+          <div class="xp-bar"><i style="width:${(v.xpInfo.progress * 100).toFixed(1)}%"></i></div>
+          <small>${v.xpInfo.nextThreshold ? `${formatScore(v.xpInfo.toNext)} VXP to level ${v.xpInfo.level + 1} — ${v.xpInfo.nextName}.` : 'Maximum vehicle level reached.'} Level rewards unlock special paint finishes.</small>
+        </div>
+        ${!v.owned ? `
+        <div class="garage-lock-card">
+          <span class="eyebrow">NOT IN YOUR GARAGE</span>
+          <p>Preview only. Unlock this vehicle to select it for events, paint it and install upgrades.</p>
+          <button class="btn primary" data-focus data-focus-key="unlock:${v.id}" data-action="unlock-vehicle" data-id="${v.id}" data-help="Buy this vehicle with credits. Price is independent of its VPI.">UNLOCK FOR ${formatScore(v.unlockCost)} CR</button>
+        </div>` : `
+        <div class="panel-section-title"><span>PAINT FINISH</span><span>${escapeHTML(v.paint.name.toUpperCase())}</span></div>
+        <div class="paint-grid">${paintButtons}</div>
+        <div class="panel-section-title"><span>PERFORMANCE UPGRADES</span><span>${upgradeKeys.length} CATEGORIES</span></div>
+        <div class="upgrade-grid">${upgradeButtons}</div>`}
+        <div class="garage-extra-actions">
+          <button class="btn secondary small" data-focus data-focus-key="garage:compare" data-action="toggle-compare" data-help="Compare this vehicle with another side by side.">COMPARE VEHICLES</button>
+        </div>
+      </div>`;
+  }
+
+  _renderGarage(preferredKey = null) {
+    const save = this.save;
+    const list = this._garageList();
+    let v = this.getGarageDisplayView();
+    if (!v) { this.game.showMain(); return; }
+    if (list.length && !list.some((x) => x.id === v.id)) {
+      const pick = list.find((x) => x.owned) || list[0];
+      if (pick.owned) { save.selectedVehicle = pick.id; this.garagePreviewId = null; this.saveManagerSave(); }
+      else this.garagePreviewId = pick.id;
+      v = this.getGarageDisplayView();
+    }
+    const classes = ['all', ...VEHICLE_CLASSES.map((c) => c.id)];
+    const stats = getGarageStats(save);
+    const upgradesInstalled = Object.values(v.upgrades).reduce((a, b) => a + b, 0);
+    const next = nextTier(v.vpi);
+    const ret = this.garageReturn;
+    let retText = '';
+    if (ret?.type === 'missions') {
+      const m = this.game.missionManager.getMission(ret.missionId);
+      retText = `RETURNING TO EVENT // ${m ? m.name : 'Mission browser'}`;
+    } else if (ret?.type === 'timeattack') {
+      retText = `RETURNING TO TIME ATTACK // ${TRACK_BY_ID[ret.trackId]?.name || 'Circuit select'}`;
+    }
+    this.screen = 'garage';
+    this.hudActive = false;
+    this.hideModals();
+    this.screenRoot.innerHTML = `
+      <section class="screen garage-screen active">
+        <div class="screen-head compact">
+          <div><span class="eyebrow">${retText ? escapeHTML(retText) : 'VEHICLE SHOWROOM'}</span><h2>GARAGE</h2></div>
+          <div class="head-stats">
+            <div><small>OWNED</small><b>${stats.owned} <span>/ ${stats.total}</span></b></div>
+            <div><small>BEST VPI</small><b>${stats.bestVPI}</b></div>
+            <div><small>GARAGE LEVELS</small><b>${stats.totalLevels}</b></div>
+            <div><small>CREDITS</small><b>${formatScore(save.credits)}</b></div>
+          </div>
+        </div>
+        <div class="category-tabs garage-tabs">
+          ${classes.map((cid) => `<button class="tab-chip ${this.garageFilter === cid ? 'active' : ''}" data-focus data-focus-key="gfilter:${cid}" data-action="garage-filter" data-class="${cid}" data-help="${cid === 'all' ? 'Show all vehicle classes.' : `Show ${classLabel(cid)} class vehicles.`}">${cid === 'all' ? 'ALL' : classLabel(cid).toUpperCase()}</button>`).join('')}
+          <button class="tab-chip back-chip" data-focus data-focus-key="garage:back" data-action="garage-back" data-help="${ret ? 'Return to the event briefing.' : 'Return to the main menu.'}">← ${ret ? 'BACK TO EVENT' : 'MAIN MENU'}</button>
+        </div>
+        <div class="garage-layout">
+          <div class="garage-list scroll-area">
+            ${list.map((x) => this._garageVehicleCard(x, v.id)).join('')}
+          </div>
+          <div class="garage-center">
+            <div class="garage-vpi-float" style="--tier:${v.tier.color}">
+              <span class="eyebrow">VPI</span>
+              <b>${v.vpi}</b>
+              <span class="gvf-tier">${tierBadge(v.tier)} <em>${v.tier.label.toUpperCase()}</em></span>
+            </div>
+            <div class="garage-carplate">
+              <span class="eyebrow" style="color:${v.classInfo.accent}">${v.classInfo.name.toUpperCase()} CLASS  //  ${String(v.classInfo.index).padStart(2, '0')}  //  ${v.owned ? (save.selectedVehicle === v.id ? 'ACTIVE VEHICLE' : 'IN GARAGE') : 'PREVIEW ONLY'}</span>
+              <b>${escapeHTML(v.name)}</b>
+              <p>${escapeHTML(v.tagline || '')}</p>
+              <div class="carplate-chips"><span>${v.stats.topSpeed} KM/H</span><span>${Math.round(v.stats.mass)} KG</span><span>${v.stats.power} KW</span><span>${upgradesInstalled} UPGRADE STAGES</span></div>
+            </div>
+            <div class="garage-orbit-hint"><kbd>Q</kbd><kbd>E</kbd> / TRIGGERS ROTATE CAMERA</div>
+          </div>
+          <aside class="garage-panel glass scroll-area">
+            ${this._garagePanelMarkup(v)}
+          </aside>
+        </div>
+      </section>`;
+    this._renderChrome();
+    this.focus.refresh(preferredKey || `vehicle:${v.id}`);
+  }
+
+  showGarage(returnCtx = null, opts = {}) {
+    this.hudActive = false;
+    this.garageReturn = returnCtx || null;
+    this.garageFilter = opts.filterClass && ['all', ...VEHICLE_CLASSES.map((c) => c.id)].includes(opts.filterClass) ? opts.filterClass : 'all';
+    this.garagePreviewId = null;
+    if (this.garageFilter !== 'all') {
+      const current = getVehicleView(this.save, this.save.selectedVehicle);
+      if (!current || current.classId !== this.garageFilter) {
+        const list = getAllVehicleViews(this.save).filter((v) => v.classId === this.garageFilter);
+        const pick = list.find((v) => v.owned) || list[0];
+        if (pick) {
+          if (pick.owned) { this.save.selectedVehicle = pick.id; this.saveManagerSave(); }
+          else this.garagePreviewId = pick.id;
+        }
+      }
+    }
+    this._renderGarage();
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Vehicle comparison
+  // ---------------------------------------------------------------------------------------
+  openCompare() {
+    const v = this.getGarageDisplayView();
+    if (!v) return;
+    const others = getAllVehicleViews(this.save).filter((x) => x.id !== v.id);
+    if (!this.compareId || this.compareId === v.id) this.compareId = (others.find((x) => x.owned) || others[0])?.id || null;
+    this.compareOpen = true;
+    this.modalRoot.innerHTML = this._compareMarkup();
+    this._refreshChromeVisibility();
+    this.focus.refresh('compare:prev');
+    this.game.audio.sfx('confirm');
+  }
+
+  _cycleCompare(dir) {
+    const v = this.getGarageDisplayView();
+    const others = getAllVehicleViews(this.save).filter((x) => x.id !== v?.id);
+    if (!others.length) return;
+    const idx = Math.max(0, others.findIndex((x) => x.id === this.compareId));
+    this.compareId = others[(idx + dir + others.length) % others.length].id;
+    this.modalRoot.innerHTML = this._compareMarkup();
+    this.focus.refresh(dir > 0 ? 'compare:next' : 'compare:prev');
+    this.game.audio.sfx('tab');
+  }
+
+  closeCompare() {
+    this.compareOpen = false;
+    this.modalRoot.innerHTML = '';
+    this._refreshChromeVisibility();
+    this.focus.refresh('garage:compare');
+    this.game.audio.sfx('back');
+  }
+
+  _compareColumn(v, side) {
+    const next = nextTier(v.vpi);
+    const bars = PROFILE_KEYS.map((key) => `<div class="cmp-bar-row"><span>${PROFILE_LABELS[key]}</span><div class="cmp-track"><i style="width:${clamp(v.profile[key], 0, 100).toFixed(1)}%;background:${v.tier.color}"></i></div><b>${v.profile[key].toFixed(0)}</b></div>`).join('');
+    const upgrades = Object.entries(v.upgrades).filter(([, lvl]) => lvl > 0).map(([cat, lvl]) => `${CONFIG.upgrades[cat].name} L${lvl}`).join(' • ') || 'Stock';
+    return `
+      <div class="cmp-col" style="--tier:${v.tier.color}">
+        <div class="cmp-top"><span class="eyebrow">${side === 'left' ? 'CURRENTLY VIEWING' : 'COMPARISON VEHICLE'}</span>${side === 'right' ? `<div class="cmp-cycler"><button class="icon-btn" data-focus data-focus-key="compare:prev" data-action="cycle-compare" data-dir="-1" data-help="Previous comparison vehicle.">‹</button><button class="icon-btn" data-focus data-focus-key="compare:next" data-action="cycle-compare" data-dir="1" data-help="Next comparison vehicle.">›</button></div>` : ''}</div>
+        <h3>${escapeHTML(v.name)}</h3>
+        <div class="cmp-sub"><span>${v.classInfo.name.toUpperCase()} CLASS</span>${tierBadge(v.tier)}<span>VPI <b>${v.vpi}</b></span><span>LV ${v.xpInfo.level}</span></div>
+        <div class="cmp-bars">${bars}</div>
+        <div class="cmp-specs">
+          <div><small>TOP SPEED</small><b>${Math.round(v.stats.topSpeed)} <em>km/h</em></b></div>
+          <div><small>0–100 EST.</small><b>${(100 / 3.6 / Math.max(1, v.stats.accel * 0.82)).toFixed(1)} <em>s</em></b></div>
+          <div><small>WEIGHT</small><b>${Math.round(v.stats.mass)} <em>kg</em></b></div>
+          <div><small>POWER</small><b>${Math.round(v.stats.power)} <em>kW</em></b></div>
+          <div><small>POWER / WEIGHT</small><b>${(v.stats.power / (v.stats.mass / 1000)).toFixed(0)} <em>kW/t</em></b></div>
+          <div><small>DRIFT GRIP</small><b>${v.stats.driftGrip.toFixed(2)}</b></div>
+        </div>
+        <div class="cmp-upgrades"><small>UPGRADE CONFIGURATION</small><span>${escapeHTML(upgrades)}</span></div>
+        <div class="cmp-next">${next ? `${next.min - v.vpi} VPI to tier ${next.id}` : 'Top performance tier'}</div>
+      </div>`;
+  }
+
+  _compareMarkup() {
+    const a = this.getGarageDisplayView();
+    const b = getAllVehicleViews(this.save).find((x) => x.id === this.compareId) || getAllVehicleViews(this.save).find((x) => x.id !== a?.id);
+    if (!a || !b) return '';
+    const diff = b.vpi - a.vpi;
+    return `
+      <div class="modal-layer compare-layer open">
+        <div class="modal-backdrop" data-action="close-compare"></div>
+        <div class="modal compare-modal glass">
+          <div class="modal-head">
+            <div><span class="eyebrow">GARAGE // SIDE BY SIDE</span><h2>VEHICLE COMPARISON</h2></div>
+            <button class="btn secondary small modal-close" data-focus data-focus-key="compare:close" data-action="close-compare" data-help="Close the comparison and return to the garage.">CLOSE ✕</button>
+          </div>
+          <div class="cmp-vs"><span>VPI DIFFERENCE</span><b style="color:${diff >= 0 ? b.tier.color : a.tier.color}">${diff === 0 ? 'LEVEL' : `${diff > 0 ? '+' : ''}${diff} ${diff > 0 ? 'TO RIGHT' : 'TO LEFT'}`}</b><span>Vehicle class and VPI are separate systems. Two cars with similar VPI can drive very differently.</span></div>
+          <div class="cmp-grid">
+            ${this._compareColumn(a, 'left')}
+            ${this._compareColumn(b, 'right')}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Time Attack
+  // ---------------------------------------------------------------------------------------
+  prepareTimeAttackContext(trackId = null) {
+    if (trackId && TRACK_BY_ID[trackId]) this.selectedTrackId = trackId;
+    if (!TRACK_BY_ID[this.selectedTrackId]) this.selectedTrackId = TRACKS[0].id;
+  }
+
+  _timeAttackMarkup() {
+    const save = this.save;
+    const track = TRACK_BY_ID[this.selectedTrackId] || TRACKS[0];
+    const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
+    const mm = this.game.missionManager;
+    const medals = mm.getTimeAttackMedals(track, view.classId);
+    const record = mm.getTimeAttackRecord(track.id, view.classId);
+    const board = mm.getLeaderboard(track.id, view.classId);
+    const nextClass = VEHICLE_CLASSES[(VEHICLE_CLASSES.findIndex((c) => c.id === view.classId) + 1) % VEHICLE_CLASSES.length];
+    return `
+      <section class="screen timeattack-screen active">
+        <div class="screen-head compact">
+          <div><span class="eyebrow">TIME ATTACK // CLASS RECORDS</span><h2>TIME ATTACK</h2></div>
+          <div class="head-stats">
+            <div><small>CLASS</small><b>${view.classInfo.name.toUpperCase()}</b></div>
+            <div><small>VEHICLE</small><b>${escapeHTML(view.name)}</b></div>
+            <div><small>VPI</small><b style="color:${view.tier.color}">${view.vpi} <span>${view.tier.id}</span></b></div>
+          </div>
+        </div>
+        <div class="ta-layout">
+          <div class="track-list scroll-area">
+            ${TRACKS.map((t) => {
+              const rec = mm.getTimeAttackRecord(t.id, view.classId);
+              const m = mm.getTimeAttackMedals(t, view.classId);
+              return `<button class="track-card ${t.id === track.id ? 'selected' : ''}" style="--accent:${t.accent}" data-focus data-focus-key="track:${t.id}" data-action="select-track" data-id="${t.id}" data-help="${escapeHTML(t.name)} — ${escapeHTML(t.description)}">
+                <span class="tc-map">${miniSvg(t.id)}</span>
+                <span class="tc-body">
+                  <span class="tc-sub">${escapeHTML(t.subtitle)}</span>
+                  <strong>${escapeHTML(t.name)}</strong>
+                  <span class="tc-meta"><i>${Math.round(getMiniPath(t.id).length)} m</i><i>${t.laps} LAPS</i><i>${t.width} m WIDE</i></span>
+                  <span class="tc-record">${rec ? `${medalDot(rec.medal)} PB ${formatTime(rec.timeMs)} <em>${escapeHTML(rec.vehicleName.toUpperCase())}</em>` : `NO ${view.classInfo.name.toUpperCase()} RECORD • GOLD ${formatTime(m.gold)}`}</span>
+                </span>
+              </button>`;
+            }).join('')}
+          </div>
+          <div class="preview-window">
+            <div class="preview-tag"><span class="live-dot"></span>LIVE 3D TRACK PREVIEW</div>
+            <div class="track-hud glass" style="--accent:${track.accent}">
+              ${miniSvg(track.id)}
+              <div><span class="eyebrow">${escapeHTML(track.subtitle)}</span><b>${escapeHTML(track.name)}</b><small>${Math.round(getMiniPath(track.id).length)} m • ${track.laps} laps • ${track.atmosphere}</small></div>
+            </div>
+          </div>
+          <aside class="briefing glass scroll-area">
+            <div class="briefing-head">
+              <div><span class="eyebrow">CIRCUIT BRIEFING</span><h3>${escapeHTML(track.name)}</h3></div>
+              <div class="brief-tags"><span class="ta-lap-chip">${track.laps} LAPS</span></div>
+            </div>
+            <p class="brief-desc">${escapeHTML(track.description)}</p>
+            <div class="brief-facts">
+              <div><small>LENGTH</small><b>${Math.round(getMiniPath(track.id).length)} m</b></div>
+              <div><small>WIDTH</small><b>${track.width} m</b></div>
+              <div><small>CHECKPOINTS</small><b>${track.checkpoints.length}</b></div>
+              <div><small>THEME</small><b>${escapeHTML(track.atmosphere.split('/')[0].trim())}</b></div>
+            </div>
+            <div class="req-list">
+              <div class="req-row"><span>VEHICLE</span><b>${escapeHTML(view.name)} (${view.owned ? 'ready' : 'locked'})</b></div>
+              <div class="req-row"><span>CLASS RECORD KEY</span><b>${view.classInfo.name.toUpperCase()} // ${escapeHTML(track.id.toUpperCase())}</b></div>
+              <div class="req-row"><span>GHOST</span><b>${record?.ghost ? 'Class personal best available' : 'No ghost yet — set a benchmark'}</b></div>
+              <div class="req-row"><span>NEXT CLASS TARGET</span><b>${nextClass.name} scales to ${formatTime(mm.getTimeAttackMedals(track, nextClass.id).gold)} gold</b></div>
+            </div>
+            <div class="medal-panel">
+              <div class="medal-panel-title"><span>MEDAL TARGETS // ${view.classInfo.name.toUpperCase()}</span><span>TIME</span></div>
+              <div class="medal-row"><span>${medalDot('bronze')}<b>BRONZE</b></span><span>${formatTime(medals.bronze)}</span><em>${formatScore(CONFIG.rewards.timeAttackCumulative[1])} CR*</em></div>
+              <div class="medal-row"><span>${medalDot('silver')}<b>SILVER</b></span><span>${formatTime(medals.silver)}</span><em>${formatScore(CONFIG.rewards.timeAttackCumulative[2])} CR*</em></div>
+              <div class="medal-row"><span>${medalDot('gold')}<b>GOLD</b></span><span>${formatTime(medals.gold)}</span><em>${formatScore(CONFIG.rewards.timeAttackCumulative[3])} CR*</em></div>
+              <div class="reward-line"><span>TIME ATTACK MEDALS</span><span>Targets scale by class from data. *Cumulative reward once per class and circuit.</span></div>
+            </div>
+            <div class="record-box">
+              <div class="record-head"><span class="eyebrow">CLASS PERSONAL BEST</span>${record ? `${medalDot(record.medal)} <b>${medalWord(record.medal)}</b>` : `<b>NO RECORD</b>`}</div>
+              ${record ? `<div class="record-time">${formatTime(record.timeMs)}</div><div class="record-meta">${escapeHTML(record.vehicleName)} • VPI ${record.vpi} • Best lap ${formatTimeShort(record.bestLapMs)} • ${formatDate(record.date)}</div>` : `<p class="record-empty">Your best lap for ${view.classInfo.name} class will appear here. A ghost is saved with every new personal best.</p>`}
+              ${board.length ? `<div class="mini-board">${board.slice(0, 3).map((r, i) => `<div><span>${i + 1}</span><b>${formatTime(r.timeMs)}</b><em>${escapeHTML(r.vehicleName)}</em><small>VPI ${r.vpi}</small></div>`).join('')}</div>` : ''}
+            </div>
+            <div class="brief-actions">
+              <button class="btn primary" data-focus data-focus-key="ta:start" data-action="launch-ta" data-help="Start a Time Attack run on this circuit with the selected vehicle."><span>START TIME ATTACK</span><span class="btn-arrow">→</span></button>
+              <button class="btn secondary" data-focus data-focus-key="ta:garage" data-action="garage-from-ta" data-help="Open the garage to choose another vehicle for Time Attack."><span>CHANGE VEHICLE</span></button>
+            </div>
+          </aside>
+        </div>
+      </section>`;
+  }
+
+  showTimeAttack(preferredKey = null) {
+    this.hudActive = false;
+    this.screen = 'timeattack';
+    this.hideModals();
+    this.prepareTimeAttackContext();
+    this.screenRoot.innerHTML = this._timeAttackMarkup();
+    this._renderChrome();
+    this.game.syncTrackPreview();
+    this.focus.refresh(preferredKey || `track:${this.selectedTrackId}`);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Records
+  // ---------------------------------------------------------------------------------------
+  _recordsBody() {
+    const save = this.save;
+    const mm = this.game.missionManager;
+    if (this.recordsTab === 'bests') {
+      const recs = Object.values(save.records).filter((r) => r.kind === 'time_attack').sort((a, b) => TRACKS.findIndex((t) => t.id === a.trackId) - TRACKS.findIndex((t) => t.id === b.trackId) || a.classId.localeCompare(b.classId));
+      if (!recs.length) return `<div class="empty-state"><span class="empty-mark">TA</span><h3>NO LAPS ON THE BOARD</h3><p>Set a clean Time Attack run and your best time, vehicle snapshot and ghost will be saved here.</p><button class="btn primary small" data-focus data-focus-key="empty:ta" data-action="records-empty-cta" data-target="timeattack">OPEN TIME ATTACK →</button></div>`;
+      return `<table class="data-table"><thead><tr><th>Circuit</th><th>Class</th><th>Best time</th><th>Best lap</th><th>Medal</th><th>Vehicle</th><th>VPI</th><th>Date</th></tr></thead><tbody>${recs.map((r) => `<tr><td><b>${escapeHTML(r.trackName || TRACK_BY_ID[r.trackId]?.name || r.trackId)}</b></td><td>${escapeHTML(classLabel(r.classId).toUpperCase())}</td><td class="mono strong">${formatTime(r.timeMs)}</td><td class="mono">${formatTimeShort(r.bestLapMs)}</td><td>${medalDot(r.medal)} ${medalWord(r.medal)}</td><td>${escapeHTML(r.vehicleName)}</td><td><span class="tier-inline" style="--tier:${CONFIG.tiers.find((t) => t.id === r.tierId)?.color || '#fff'}">${r.tierId} · ${r.vpi}</span></td><td>${formatDate(r.date)}</td></tr>`).join('')}</tbody></table>`;
+    }
+    if (this.recordsTab === 'missions') {
+      return `<table class="data-table"><thead><tr><th>Event</th><th>Category</th><th>Status</th><th>Best</th><th>Completions</th><th>Attempts</th></tr></thead><tbody>${MISSIONS.map((m) => {
+        const v = mm.getMissionView(m);
+        const p = v.progress;
+        return `<tr class="${!v.unlocked ? 'row-locked' : ''}"><td><b>${escapeHTML(m.name)}</b><small>${escapeHTML(TRACK_BY_ID[m.track]?.name || '')}</small></td><td>${categoryBadge(m.category)} ${categoryLabel(m.category)}</td><td>${v.unlocked ? (p.rewardRank ? `${medalDot(p.bestMedal)} ${medalWord(p.bestMedal)}` : (p.completions ? 'COMPLETED' : 'OPEN')) : 'LOCKED'}</td><td class="mono">${p.best !== null && p.best !== undefined ? formatThreshold(p.best, m.scoreType) : '—'}</td><td>${p.completions || 0}</td><td>${p.attempts || 0}</td></tr>`;
+      }).join('')}</tbody></table>`;
+    }
+    if (this.recordsTab === 'vehicles') {
+      const views = getAllVehicleViews(save).filter((v) => v.owned);
+      return `<table class="data-table"><thead><tr><th>Vehicle</th><th>Class</th><th>VPI</th><th>Tier</th><th>VXP level</th><th>VXP</th><th>Upgrade stages</th><th>Paint</th></tr></thead><tbody>${views.map((v) => `<tr><td><b>${escapeHTML(v.name)}</b>${save.selectedVehicle === v.id ? ' <span class="you-chip">ACTIVE</span>' : ''}</td><td>${v.classInfo.name}</td><td class="mono strong" style="color:${v.tier.color}">${v.vpi}</td><td>${tierBadge(v.tier)} ${v.tier.label}</td><td>LV ${v.xpInfo.level} — ${v.xpInfo.name}</td><td class="mono">${formatScore(v.xp)}</td><td>${Object.values(v.upgrades).reduce((a, b) => a + b, 0)} / ${Object.keys(v.upgrades).length * 3}</td><td>${escapeHTML(v.paint.name)}</td></tr>`).join('')}</tbody></table>`;
+    }
+    if (this.recordsTab === 'leaderboards') {
+      const track = TRACK_BY_ID[this.lbTrackId] || TRACKS[0];
+      const board = mm.getLeaderboard(track.id, this.lbClassId);
+      return `
+        <div class="lb-controls">
+          <div class="lb-picker"><small>Circuit</small><button class="icon-btn" data-focus data-focus-key="lb:track:-1" data-action="lb-cycle" data-field="track" data-dir="-1" data-help="Previous circuit leaderboard.">‹</button><b>${escapeHTML(track.name)}</b><button class="icon-btn" data-focus data-focus-key="lb:track:1" data-action="lb-cycle" data-field="track" data-dir="1" data-help="Next circuit leaderboard.">›</button></div>
+          <div class="lb-picker"><small>Vehicle class</small><button class="icon-btn" data-focus data-focus-key="lb:class:-1" data-action="lb-cycle" data-field="class" data-dir="-1" data-help="Previous class leaderboard.">‹</button><b>${classLabel(this.lbClassId).toUpperCase()}</b><button class="icon-btn" data-focus data-focus-key="lb:class:1" data-action="lb-cycle" data-field="class" data-dir="1" data-help="Next class leaderboard.">›</button></div>
+          <div class="lb-note">LOCAL ARCHIVE // Records are separated by circuit and class. Each run stores a vehicle snapshot.</div>
+        </div>
+        ${board.length ? `<table class="data-table"><thead><tr><th>Pos</th><th>Time</th><th>Best lap</th><th>Vehicle</th><th>VPI / tier</th><th>Configuration snapshot</th><th>Date</th></tr></thead><tbody>${board.map((r, i) => {
+          const snap = r.snapshot || {};
+          const ups = Object.entries(snap.upgrades || {}).filter(([, l]) => l > 0).map(([c, l]) => `${CONFIG.upgrades[c]?.name || c} L${l}`).join(', ') || 'Stock';
+          return `<tr><td class="pos-cell">${i + 1}</td><td class="mono strong">${formatTime(r.timeMs)}</td><td class="mono">${formatTimeShort(r.bestLapMs)}</td><td><b>${escapeHTML(r.vehicleName)}</b></td><td><span class="tier-inline" style="--tier:${CONFIG.tiers.find((t) => t.id === r.tierId)?.color || '#fff'}">${r.tierId} · ${r.vpi}</span></td><td>${escapeHTML(ups)}</td><td>${formatDate(r.date)}</td></tr>`;
+        }).join('')}</tbody></table>` : `<div class="empty-state"><span class="empty-mark">LB</span><h3>NO RUNS IN THIS CATEGORY</h3><p>Complete a Time Attack run with a ${classLabel(this.lbClassId)} class vehicle on ${escapeHTML(track.name)}. The top five runs are kept locally with their configuration snapshot.</p><button class="btn primary small" data-focus data-focus-key="empty:lb" data-action="records-empty-cta" data-target="timeattack">OPEN TIME ATTACK →</button></div>`}`;
+    }
+    // Career
+    const s = save.stats;
+    const owned = VEHICLES.filter((v) => save.vehicles[v.id]?.owned).length;
+    const cards = [
+      ['Missions completed', `${s.missionsCompleted || 0} / ${MISSIONS.length}`, 'Events finished at least once'],
+      ['Gold medals', s.gold || 0, 'Earn a new gold tier once per event'],
+      ['Silver medals', s.silver || 0, 'Awarded when a new tier is reached'],
+      ['Bronze medals', s.bronze || 0, 'First step on the podium'],
+      ['Personal records', s.personalRecords || 0, 'New class, track or event bests'],
+      ['Races started', s.races || 0, 'Time Attack, missions and Music Rally'],
+      ['Perfect runs', s.perfectRuns || 0, 'Clean finishes with zero contact'],
+      ['Distance driven', `${(s.distanceKm || 0).toFixed(1)} km`, 'All completed runs'],
+      ['Total VXP earned', formatScore(s.totalVxp || 0), 'Spread across every vehicle'],
+      ['Total credits earned', formatScore(s.totalCredits || 0), 'Before upgrades and purchases'],
+      ['Vehicles owned', `${owned} / ${VEHICLES.length}`, 'Unlocked with credits'],
+      ['Missions attempted', s.missionsAttempted || 0, 'Includes retries and aborted runs']
+    ];
+    return `<div class="stat-grid">${cards.map(([label, value, sub]) => `<div class="stat-card glass"><small>${label}</small><b>${value}</b><span>${sub}</span></div>`).join('')}</div>`;
+  }
+
+  showRecords(preferredKey = null, preserve = false) {
+    this.hudActive = false;
+    this.screen = 'records';
+    this.hideModals();
+    const key = preferredKey || (preserve ? this.focus.captureKey() : null);
+    this.screenRoot.innerHTML = `
+      <section class="screen records-screen active">
+        <div class="screen-head compact">
+          <div><span class="eyebrow">CAREER ARCHIVE // LOCAL SAVE DATA</span><h2>RECORDS</h2></div>
+          <div class="head-stats"><div><small>LICENCE</small><b>LV ${getXPInfo(this.save.stats.totalVxp || 0).level} <span>${getXPInfo(this.save.stats.totalVxp || 0).name.toUpperCase()}</span></b></div><div><small>GOLD MEDALS</small><b>${this.save.stats.gold || 0}</b></div><div><small>CREDITS</small><b>${formatScore(this.save.credits)}</b></div></div>
+        </div>
+        <div class="category-tabs">
+          ${RECORD_TABS.map((t) => `<button class="tab-chip ${this.recordsTab === t.id ? 'active' : ''}" data-focus data-focus-key="rtab:${t.id}" data-action="records-tab" data-tab="${t.id}" data-help="Show ${t.label.toLowerCase()} records.">${t.label}</button>`).join('')}
+          <button class="tab-chip back-chip" data-focus data-focus-key="records:back" data-action="go-main" data-help="Return to the main menu.">← MAIN MENU</button>
+        </div>
+        <div class="page-panel glass scroll-area records-panel">
+          ${this._recordsBody()}
+        </div>
+      </section>`;
+    this._renderChrome();
+    this.focus.refresh(key || `rtab:${this.recordsTab}`);
+  }
+
+  _cycleLeaderboard(field, dir) {
+    if (field === 'track') {
+      const idx = TRACKS.findIndex((t) => t.id === this.lbTrackId);
+      this.lbTrackId = TRACKS[(idx + dir + TRACKS.length) % TRACKS.length].id;
+    } else {
+      const idx = VEHICLE_CLASSES.findIndex((c) => c.id === this.lbClassId);
+      this.lbClassId = VEHICLE_CLASSES[(idx + dir + VEHICLE_CLASSES.length) % VEHICLE_CLASSES.length].id;
+    }
+    this.game.audio.sfx('tab');
+    this.showRecords(`lb:${field}:${dir}`, true);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Settings
+  // ---------------------------------------------------------------------------------------
+  _settingsRows(tab) {
+    const s = this.save.settings;
+    const range = (path, label, help, min, max, step) => ({ kind: 'range', path, label, help, min, max, step });
+    const sel = (path, label, help, options, labels = {}) => ({ kind: 'select', path, label, help, options, labels });
+    const tog = (path, label, help) => ({ kind: 'toggle', path, label, help });
+    if (tab === 'graphics') {
+      return [
+        sel('graphics.resolution', 'Render Resolution', 'Auto follows the display up to a safe internal resolution. Fixed modes cap render height.', ['auto', '720p', '1080p', '1440p'], { auto: 'AUTO' }),
+        { kind: 'fullscreen', path: 'graphics.windowMode', label: 'Window Mode', help: 'Switch between windowed and fullscreen. Uses your browser fullscreen API.' },
+        { kind: 'status', label: 'VSync', value: 'DISPLAY MANAGED', help: 'The browser compositor controls display sync. Use Frame-rate Limit to reduce render load.' },
+        sel('graphics.fpsLimit', 'Frame-rate Limit', 'Caps updates and rendering. Unlimited renders every display refresh.', ['0', '30', '60', '120', '144'], { '0': 'UNLIMITED' }),
+        sel('graphics.shadows', 'Shadow Quality', 'Dynamic vehicle shadows. Off removes shadow maps for the best performance.', ['high', 'medium', 'low', 'off'], { high: 'HIGH', medium: 'MEDIUM', low: 'LOW', off: 'OFF' }),
+        sel('graphics.reflections', 'Reflection Quality', 'Strength of environment reflections on paint, glass and wet roads.', ['high', 'medium', 'low'], { high: 'HIGH', medium: 'MEDIUM', low: 'LOW' }),
+        sel('graphics.textures', 'Texture Quality', 'Anisotropic filtering for road, window and billboard textures.', ['high', 'medium', 'low'], { high: 'HIGH', medium: 'MEDIUM', low: 'LOW' }),
+        sel('graphics.effects', 'Effects Quality', 'High enables full bloom glow, medium uses a lighter bloom, low disables bloom.', ['high', 'medium', 'low'], { high: 'HIGH', medium: 'MEDIUM', low: 'LOW' }),
+        tog('graphics.antialiasing', 'Anti-aliasing', 'Multisampled render target for smoother edges. Rebuilds the post chain when changed.')
+      ];
+    }
+    if (tab === 'audio') {
+      return [
+        range('audio.master', 'Master Volume', 'Overall loudness of the game.', 0, 1, 0.05),
+        range('audio.music', 'Music Volume', 'Menu and race music, plus Music Rally soundtracks.', 0, 1, 0.05),
+        range('audio.engine', 'Engine Volume', 'Engine, throttle and gear layers.', 0, 1, 0.05),
+        range('audio.environment', 'Environment Volume', 'Wind, tyre scrub, road hum and ambience.', 0, 1, 0.05),
+        range('audio.ui', 'UI Volume', 'Menu feedback, countdown beeps and medal sounds.', 0, 1, 0.05)
+      ];
+    }
+    if (tab === 'gameplay') {
+      return [
+        range('gameplay.steeringSensitivity', 'Steering Sensitivity', 'Scales steering lock and turn response. Lower is calmer at high speed.', 0.5, 1.5, 0.05),
+        range('gameplay.cameraSensitivity', 'Camera Response', 'How quickly the chase camera follows your car.', 0.5, 1.5, 0.05),
+        range('gameplay.cameraDistance', 'Camera Distance', 'How far the chase camera sits behind the car.', 4, 10, 0.2),
+        range('gameplay.cameraShake', 'Camera Shake', 'Strength of speed buzz, kerb rumble and collision kicks. Zero turns shake off.', 0, 1, 0.05),
+        range('gameplay.fov', 'Field of View', 'Base camera angle. The view opens further as speed rises.', 50, 85, 1),
+        tog('gameplay.vibration', 'Controller Vibration', 'Rumble on checkpoints, contact and finish for supported controllers.')
+      ];
+    }
+    // Controls
+    const kb = s.controls.keyboard;
+    const rows = [
+      range('controls.deadzone', 'Stick Deadzone', 'Ignore small left-stick movements around centre.', 0, 0.4, 0.02),
+      range('controls.steerCurve', 'Stick Steering Curve', 'Higher values give finer control near centre and more lock at full deflection.', 1, 2, 0.05),
+      { kind: 'status', label: 'Controller Layout', value: 'STANDARD GAMEPAD', help: 'RT throttle • LT brake • Left stick steer • A handbrake • Y reset • Start pause • D-pad / left stick navigation • A confirm • B back • LB / RB tabs.' }
+    ];
+    KEYBOARD_ACTIONS.forEach((a) => rows.push({ kind: 'key', action: a.id, label: a.label, help: `Change the keyboard key for ${a.label.toLowerCase()}. Press a new key, or Escape to cancel.` }));
+    rows.push({ kind: 'action', action: 'reset', label: 'Restore Default Settings', help: 'Reset graphics, audio, gameplay and controls to their original values. Save data is not affected.' });
+    return rows;
+  }
+
+  _formatSettingValue(row) {
+    const s = this.save.settings;
+    if (row.kind === 'toggle') {
+      const val = row.path.split('.').reduce((o, k) => o[k], s);
+      return val ? 'ON' : 'OFF';
+    }
+    if (row.kind === 'range') {
+      const val = Number(row.path.split('.').reduce((o, k) => o[k], s));
+      const pct = /audio\./.test(row.path);
+      if (pct) return `${Math.round(val * 100)}%`;
+      if (row.path.endsWith('deadzone')) return val.toFixed(2);
+      if (row.path.endsWith('fov')) return `${Math.round(val)}°`;
+      if (row.path.endsWith('cameraDistance')) return `${val.toFixed(1)} m`;
+      return Number.isInteger(row.step) ? String(Math.round(val)) : val.toFixed(2);
+    }
+    if (row.kind === 'select') {
+      const val = String(row.path.split('.').reduce((o, k) => o[k], s));
+      return row.labels?.[val] || val.toUpperCase();
+    }
+    if (row.kind === 'fullscreen') return document.fullscreenElement ? 'FULLSCREEN' : 'WINDOWED';
+    return row.value || '';
+  }
+
+  _settingRow(row) {
+    if (row.kind === 'status') {
+      return `<div class="setting-row status-row"><div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>${escapeHTML(row.help || '')}</small></div><span class="s-value status-val">${escapeHTML(row.value || '')}</span><span class="s-hint"></span></div>`;
+    }
+    if (row.kind === 'key') {
+      const key = this.save.settings.controls.keyboard[row.action] || '—';
+      return `<button class="setting-row key-row" data-focus data-focus-key="key:${row.action}" data-action="remap-key" data-key-action="${row.action}" data-help="${escapeHTML(row.help || '')}"><div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>Keyboard binding</small></div><span class="s-value"><kbd class="keycap">${escapeHTML(prettyKey(key))}</kbd></span><span class="s-hint">CHANGE</span></button>`;
+    }
+    if (row.kind === 'action') {
+      return `<button class="setting-row key-row" data-focus data-focus-key="setting:reset" data-action="reset-settings" data-help="${escapeHTML(row.help || '')}"><div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>Does not erase your records, unlocks or credits</small></div><span class="s-value"><span class="reset-chip">RESET</span></span><span class="s-hint">↺</span></button>`;
+    }
+    const val = this._formatSettingValue(row);
+    const attrs = row.kind === 'range' ? `data-min="${row.min}" data-max="${row.max}" data-step="${row.step}"` : row.kind === 'select' ? `data-options="${row.options.join(',')}"` : '';
+    const valueClass = row.kind === 'toggle' ? (val === 'ON' ? 'on' : 'off') : '';
+    return `<button class="setting-row" data-focus data-focus-key="setting:${row.path}" data-action="setting-adjust" data-path="${row.path}" data-kind="${row.kind}" ${attrs} data-dir="1" data-nav-adjust="1" data-help="${escapeHTML(row.help || '')}">
+      <div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>${escapeHTML(row.help || '')}</small></div>
+      <span class="s-value ${valueClass}">${escapeHTML(val)}</span>
+      <span class="s-hint">‹ ›</span>
+    </button>`;
+  }
+
+  showSettings(preferredKey = null, preserve = false) {
+    this.hudActive = false;
+    this.screen = 'settings';
+    this.hideModals();
+    const key = preferredKey || (preserve ? this.focus.captureKey() : null);
+    const rows = this._settingsRows(this.settingsTab);
+    const tabIndex = SETTINGS_TABS.findIndex((t) => t.id === this.settingsTab);
+    this.screenRoot.innerHTML = `
+      <section class="screen settings-screen active">
+        <div class="screen-head compact">
+          <div><span class="eyebrow">SYSTEM CONFIGURATION // SAVED AUTOMATICALLY</span><h2>SETTINGS</h2></div>
+          <div class="head-stats"><div><small>SECTION</small><b>${String(tabIndex + 1).padStart(2, '0')} / ${String(SETTINGS_TABS.length).padStart(2, '0')}</b></div><div><small>PROFILE</small><b>LOCAL SAVE</b></div></div>
+        </div>
+        <div class="category-tabs">
+          ${SETTINGS_TABS.map((t) => `<button class="tab-chip ${this.settingsTab === t.id ? 'active' : ''}" data-focus data-focus-key="stab:${t.id}" data-action="settings-tab" data-tab="${t.id}" data-help="Open ${t.label.toLowerCase()} settings.">${t.label}</button>`).join('')}
+          <button class="tab-chip back-chip" data-focus data-focus-key="settings:back" data-action="go-main" data-help="Return to the main menu.">← MAIN MENU</button>
+        </div>
+        <div class="page-panel glass scroll-area settings-panel">
+          <div class="settings-intro"><span class="eyebrow">${SETTINGS_TABS[tabIndex].label}</span><p>${this._settingsIntro(this.settingsTab)}</p></div>
+          <div class="settings-list">${rows.map((r) => this._settingRow(r)).join('')}</div>
+          <div class="settings-foot">Changes save immediately. Graphics settings apply live. Press B or click Main Menu to leave.</div>
+        </div>
+      </section>`;
+    this._renderChrome();
+    this.focus.refresh(key || `stab:${this.settingsTab}`);
+  }
+
+  _settingsIntro(tab) {
+    return {
+      graphics: 'Scale the renderer to your hardware. Resolution, shadow, reflection, texture and bloom settings apply immediately. VSync is controlled by the browser compositor.',
+      audio: 'Five independent volume buses. Engine and environment layers use the engine and environment buses; Music Rally soundtracks follow the music bus.',
+      gameplay: 'Tune steering, camera and force feedback. These values do not change vehicle performance or VPI.',
+      controls: 'Keyboard bindings are remappable. The controller uses the standard gamepad layout, with deadzone, steering curve and rumble controls.'
+    }[tab] || '';
+  }
+
+  adjustFocused(el, dir) {
+    this.adjustSetting(el, dir);
+  }
+
+  adjustSetting(el, dir) {
+    const s = this.save.settings;
+    const kind = el.dataset.kind;
+    const path = el.dataset.path;
+    if (kind === 'fullscreen') { this._toggleFullscreen(); return; }
+    if (!path) return;
+    const seg = path.split('.');
+    let obj = s;
+    for (let i = 0; i < seg.length - 1; i++) obj = obj[seg[i]];
+    const key = seg[seg.length - 1];
+    const cur = obj[key];
+    if (kind === 'range') {
+      const min = parseFloat(el.dataset.min), max = parseFloat(el.dataset.max), step = parseFloat(el.dataset.step);
+      let val = Number(cur) + step * dir;
+      val = Math.min(max, Math.max(min, Math.round(val / step) * step));
+      val = Math.round(val * 1000) / 1000;
+      if (val === cur) { this.game.audio.sfx('lock'); return; }
+      obj[key] = val;
+    } else if (kind === 'toggle') {
+      obj[key] = !cur;
+    } else if (kind === 'select') {
+      const options = el.dataset.options.split(',');
+      let idx = options.indexOf(String(cur));
+      if (idx < 0) idx = 0;
+      idx = (idx + dir + options.length) % options.length;
+      obj[key] = path === 'graphics.fpsLimit' ? Number(options[idx]) : options[idx];
+    }
+    this.game.applySettings();
+    this.game.audio.sfx('move');
+    this.showSettings(`setting:${path}`, true);
+  }
+
+  async _toggleFullscreen() {
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
+    } catch (err) {
+      this.game.audio.sfx('lock');
+      this.toast('The browser would not enter fullscreen. Check site permissions or use F11.', 'error');
+    }
+  }
+
+  startRemap(action) {
+    this.remapping = { action, previous: this.save.settings.controls.keyboard[action] };
+    const label = KEYBOARD_ACTIONS.find((a) => a.id === action)?.label || action;
+    this.remapRoot.innerHTML = `<div class="remap-layer open"><div class="remap-box glass"><span class="eyebrow">KEYBOARD BINDING</span><h3>PRESS A KEY</h3><p>Set the new key for <b>${escapeHTML(label)}</b>.</p><kbd>ESC</kbd><small>to cancel</small></div></div>`;
+    this._remapHandler = (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat) return;
+      if (e.code === 'Escape') { this._cancelRemap(); return; }
+      const kb = this.save.settings.controls.keyboard;
+      const old = kb[action];
+      for (const k of Object.keys(kb)) if (kb[k] === e.code && k !== action) kb[k] = old;
+      kb[action] = e.code;
+      this._finishRemap();
+    };
+    window.addEventListener('keydown', this._remapHandler, true);
+  }
+
+  _cancelRemap() {
+    if (this._remapHandler) window.removeEventListener('keydown', this._remapHandler, true);
+    this._remapHandler = null;
+    const action = this.remapping?.action;
+    this.remapping = null;
+    this.remapRoot.innerHTML = '';
+    this.game.audio.sfx('back');
+    if (this.screen === 'settings') this.showSettings(`key:${action}`, true);
+  }
+
+  _finishRemap() {
+    if (this._remapHandler) window.removeEventListener('keydown', this._remapHandler, true);
+    this._remapHandler = null;
+    const action = this.remapping?.action;
+    this.remapping = null;
+    this.remapRoot.innerHTML = '';
+    this.game.applySettings();
+    this.game.audio.sfx('confirm');
+    const key = prettyKey(this.save.settings.controls.keyboard[action]);
+    this.toast(`${KEYBOARD_ACTIONS.find((a) => a.id === action)?.label || action}: ${key}`, 'success');
+    if (this.screen === 'settings') this.showSettings(`key:${action}`, true);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Credits
+  // ---------------------------------------------------------------------------------------
+  showCredits() {
+    this.hudActive = false;
+    this.screen = 'credits';
+    this.hideModals();
+    this.screenRoot.innerHTML = `
+      <section class="screen credits-screen active">
+        <div class="screen-head compact">
+          <div><span class="eyebrow">PRODUCTION NOTES // BUILD 1.0</span><h2>CREDITS</h2></div>
+          <div class="head-stats"><div><small>ENGINE</small><b>THREE.JS / WEBGL</b></div><div><small>BUILD</small><b>VITE</b></div></div>
+        </div>
+        <div class="page-panel glass scroll-area credits-panel">
+          <div class="credits-grid">
+            <article class="credit-card">
+              <span class="eyebrow">VANTAGE: RACE CLUB</span>
+              <h3>An original arcade racing production</h3>
+              <p>VANTAGE: Race Club is a controller-first 3D arcade racer built as a modular, data-driven production. Vehicle handling, time attack, ghosts, missions, VPI, VXP, Music Rally and the showroom are separate systems that share one save profile.</p>
+              <p>Design direction: the presentation polish of a premium automotive showcase, the confident cornering of classic arcade racers, clear vehicle archetypes, and repeatable time-trial challenges.</p>
+            </article>
+            <article class="credit-card">
+              <span class="eyebrow">TECHNOLOGY</span>
+              <h3>Built for the browser</h3>
+              <ul>
+                <li><b>Rendering:</b> Three.js, WebGL 2, ACES tone mapping, PMREM reflections, HDR bloom, dynamic vehicle shadows.</li>
+                <li><b>Physics:</b> Fixed 120 Hz arcade model with tire grip, drift, momentum, surfaces and barrier response.</li>
+                <li><b>Audio:</b> supplied menu tracks and sound effects are preloaded at boot. Menu tracks are sequenced without gaps on the Web Audio clock; supplied SFX are balanced by loudness. Engines, tires, countdown/beat cues and fallback room/race music are synthesised at runtime.</li>
+                <li><b>Save data:</b> Local storage profile with records, snapshots, ghosts, settings and progression.</li>
+                <li><b>Fonts:</b> Barlow Condensed and Inter (SIL Open Font License).</li>
+              </ul>
+            </article>
+            <article class="credit-card">
+              <span class="eyebrow">VEHICLES &amp; CIRCUITS</span>
+              <h3>Original, procedural and data-driven</h3>
+              <p>All 14 vehicles, seven classes, five circuits and themed worlds are original. Vehicle models are generated in code with distinct proportions and silhouettes. Circuits are closed spline layouts with curbs, barriers, checkpoints, tunnels and theme scenery.</p>
+              <p>Vehicle classes describe identity and handling. <b>VPI</b> measures calculated performance potential. <b>VXP</b> tracks familiarity and never changes performance. Event restrictions and medal thresholds come from editable data files.</p>
+            </article>
+            <article class="credit-card">
+              <span class="eyebrow">MUSIC RALLY</span>
+              <h3>TabloidJargonPress // 133 BPM</h3>
+              <p>The Music Rally system is built around an expandable music database. Beat length, measure length, section markers and mission duration are calculated from BPM, time signature and playback position. The first mission is configured at 133 BPM in 4/4: one beat is about 451.13 ms and one measure is about 1.805 seconds.</p>
+              <p class="notice warn"><b>Asset status:</b> the supplied TabloidJargonPress audio file is not in this build yet. The mission runs on a clearly labelled live beat clock and switches to real audio when <code>public/audio/tabloidjargonpress.ogg</code> or <code>.mp3</code> is added; it preloads at boot.</p>
+            </article>
+            <article class="credit-card">
+              <span class="eyebrow">ASSET STATUS</span>
+              <h3>Clear notes on what is generated</h3>
+              <ul>
+                <li><b>Main menu music:</b> supplied titleintro, introtransistion and titlemain loops. First main-menu visit plays the one-time sequence; later visits play titlemain. Room tracks can be mapped per room; until then the procedural loop plays.</li>
+                <li><b>Music Rally soundtrack:</b> pending. Placeholder beat clock only; no substitute music is played in Music Rally.</li>
+                <li><b>Sound effects:</b> supplied pack of 23 files, preloaded at boot. Covers menu move, tab, confirm, back, negative, positive, major room enter/back, important enter, message, buy, unlock, rare unlock, achievement, finish/champion jingles, applause, crowd boo, ghost view and the scroll/ticker click. Engine, tire, countdown, go, checkpoint, collision and beat cues stay synthesised.</li>
+                <li><b>Ticker clicks:</b> the scroll click also plays for each item passed when a list scrolls to a new focus, and for each step when reward, credit or VPI numbers roll to their final value.</li>
+                <li><b>Other music:</b> race music and rooms without a supplied track are generated at runtime.</li>
+                <li><b>Scenery &amp; vehicles:</b> procedural geometry and canvas textures. No third-party art assets.</li>
+                <li><b>Controller:</b> standard gamepad mapping, hot-plug handling, rumble where supported. Button remapping is available for keyboard; controller layout is fixed to the standard map.</li>
+                <li><b>Online services:</b> none. Leaderboards are local with snapshots ready for a future online layer.</li>
+              </ul>
+            </article>
+            <article class="credit-card">
+              <span class="eyebrow">CONTROLS</span>
+              <h3>Controller first. Keyboard always ready.</h3>
+              <div class="control-table">
+                <div><kbd>RT</kbd> / <kbd>W</kbd><span>Throttle</span></div>
+                <div><kbd>LT</kbd> / <kbd>S</kbd><span>Brake / reverse</span></div>
+                <div><kbd>Left stick</kbd> / <kbd>A D</kbd><span>Steer</span></div>
+                <div><kbd>A</kbd> / <kbd>Space</kbd><span>Handbrake / drift</span></div>
+                <div><kbd>Y</kbd> / <kbd>R</kbd><span>Reset to track</span></div>
+                <div><kbd>Start</kbd> / <kbd>Esc</kbd><span>Pause</span></div>
+                <div><kbd>LB RB</kbd> / <kbd>Q E</kbd><span>Switch tabs or categories</span></div>
+              </div>
+            </article>
+          </div>
+          <div class="credits-actions"><button class="btn primary small" data-focus data-focus-key="credits:back" data-action="credits-back" data-help="Return to the main menu.">← BACK TO MAIN MENU</button></div>
+        </div>
+      </section>`;
+    this._renderChrome();
+    this.focus.refresh('credits:back');
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Race HUD
+  // ---------------------------------------------------------------------------------------
+  _hudMarkup(info) {
+    const accent = info.trackDef?.accent || '#38b6ff';
+    const music = info.isMusic;
+    const beats = Math.max(1, info.beatsPerMeasure || 4);
+    const totalMeasures = info.totalMeasures || 0;
+    return `
+      <div class="race-hud" id="hud-inner" style="--hud-accent:${accent}">
+        <div class="hud-top">
+          <div class="hud-event"><span class="hud-label">${escapeHTML(info.eyebrow || 'EVENT')}</span><b>${escapeHTML(info.eventName || '')}</b><small>${escapeHTML(info.subtitle || '')}</small></div>
+          <div class="hud-timer"><span class="hud-label">RACE TIME</span><b id="hud-time">00:00.000</b><div class="hud-delta" id="hud-delta"></div></div>
+          <div class="hud-objective"><span class="hud-label" id="hud-obj-label">LAP</span><b id="hud-obj-main">1<span>/2</span></b><small id="hud-obj-sub">CP 0/0</small></div>
+        </div>
+        <div class="hud-left">
+          <div class="hud-map"><canvas id="hud-map" width="240" height="150"></canvas><div class="hud-map-meta"><span>${escapeHTML(info.trackName || '')}</span><span id="hud-map-progress">0%</span></div></div>
+          <div class="hud-laptimes" id="hud-laptimes"></div>
+          <div class="hud-toasts" id="hud-toasts"></div>
+        </div>
+        ${music ? `
+        <div class="rally-panel" id="hud-rally" style="--sec-accent:${accent}">
+          <div class="rally-head"><span>MUSIC RALLY // LIVE BEAT</span><em id="hud-rally-mode">READY</em></div>
+          <div class="rally-section-row"><b id="hud-rally-section">STANDBY</b><span id="hud-rally-measure">MEASURE 0 / ${totalMeasures}</span></div>
+          <div class="rally-beats" id="hud-rally-beats">${Array.from({ length: beats }, (_, i) => `<i class="${i === 0 ? 'downbeat' : ''}"></i>`).join('')}</div>
+          <div class="rally-progress"><i id="hud-rally-fill"></i></div>
+          <div class="rally-score-row"><div><small>RALLY SCORE</small><b id="hud-rally-score">0</b></div><div class="rally-right"><small>TIME LEFT</small><b id="hud-rally-left">00:00</b></div></div>
+          <div class="rally-warning" id="hud-rally-warning"></div>
+        </div>` : ''}
+        <div class="drift-panel" id="hud-drift"><span class="hud-label">DRIFT SCORE</span><b id="hud-drift-score">0</b><div class="drift-meter"><i id="hud-drift-fill"></i></div><small id="hud-drift-sub">HOLD THE ANGLE TO BUILD THE COMBO</small></div>
+        <div class="hud-center">
+          <div class="hud-countdown" id="hud-countdown"></div>
+          <div class="hud-wrongway" id="hud-wrongway">WRONG WAY</div>
+          <div class="hud-section" id="hud-section"><small>MUSIC SECTION</small><b></b></div>
+        </div>
+        <div class="hud-speedo">
+          <svg viewBox="0 0 280 170" class="speed-svg" aria-hidden="true">
+            <path class="speed-bg" d="M 30 148 A 110 110 0 0 1 250 148" pathLength="100" />
+            <path class="speed-fill" id="hud-speed-fill" d="M 30 148 A 110 110 0 0 1 250 148" pathLength="100" />
+          </svg>
+          <div class="speed-main"><b id="hud-speed">000</b><span>KM/H</span></div>
+          <div class="speed-info">
+            <div><small>GEAR</small><b id="hud-gear">1</b></div>
+            <div><small>TOP SPEED</small><b><span id="hud-top">0</span><em>KM/H</em></b></div>
+            <div><small>BEST LAP</small><b id="hud-bestlap">--</b></div>
+          </div>
+          <div class="speed-pedals"><span class="thr"><i id="hud-throttle"></i></span><span class="brk"><i id="hud-brake"></i></span></div>
+        </div>
+        <div class="hud-hint">W / RT THROTTLE &nbsp;•&nbsp; S / LT BRAKE &nbsp;•&nbsp; SPACE / A HANDBRAKE &nbsp;•&nbsp; R / Y RESET &nbsp;•&nbsp; ESC / START PAUSE</div>
+      </div>`;
+  }
+
+  showHud(info) {
+    this.hideModals();
+    this.hudActive = true;
+    this._hudBeforePause = false;
+    this.screen = 'race';
+    this.resultOpen = false;
+    this.pauseOpen = false;
+    this.currentHud = null;
+    this.raceGeo = info.geo;
+    this.raceCheckpoints = info.checkpoints || [];
+    this.raceInfo = info;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const s of info.geo.samples) {
+      minX = Math.min(minX, s.pos.x); maxX = Math.max(maxX, s.pos.x);
+      minZ = Math.min(minZ, s.pos.z); maxZ = Math.max(maxZ, s.pos.z);
+    }
+    this._mapInfo = { minX, maxX, minZ, maxZ, w: 240, h: 150, pad: 16 };
+    this.screenRoot.innerHTML = '';
+    this.hudRoot.innerHTML = this._hudMarkup(info);
+    this.hudEl = {};
+    for (const id of ['hud-inner', 'hud-time', 'hud-delta', 'hud-obj-label', 'hud-obj-main', 'hud-obj-sub', 'hud-map', 'hud-map-progress', 'hud-laptimes', 'hud-toasts', 'hud-rally', 'hud-rally-mode', 'hud-rally-section', 'hud-rally-measure', 'hud-rally-beats', 'hud-rally-fill', 'hud-rally-score', 'hud-rally-left', 'hud-rally-warning', 'hud-drift', 'hud-drift-score', 'hud-drift-fill', 'hud-drift-sub', 'hud-countdown', 'hud-wrongway', 'hud-section', 'hud-speed', 'hud-speed-fill', 'hud-gear', 'hud-top', 'hud-bestlap', 'hud-throttle', 'hud-brake']) {
+      this.hudEl[id] = document.getElementById(id);
+    }
+    this._hudCache = {};
+    this._lastCountdownText = '';
+    this._lastBeat = -1;
+    if (this.hudEl['hud-rally-beats']) this._beatEls = Array.from(this.hudEl['hud-rally-beats'].children);
+    else this._beatEls = [];
+    this._renderChrome();
+  }
+
+  _setHudText(key, value) {
+    if (this._hudCache[key] === value) return;
+    this._hudCache[key] = value;
+    const el = this.hudEl?.[key];
+    if (el) el.textContent = value;
+  }
+
+  updateHud(hud) {
+    if (!this.hudActive || !this.hudEl) return;
+    this.currentHud = hud;
+    const e = this.hudEl;
+    this._setHudText('hud-time', formatTime(hud.timeMs));
+
+    // Ghost / PB delta line.
+    let deltaText = '';
+    let deltaClass = 'hud-delta';
+    if (hud.isMusic) {
+      deltaText = hud.previousBest != null ? `BEST ${formatScore(hud.previousBest)}` : 'SET THE FIRST RALLY SCORE';
+    } else if (hud.ghostActive && hud.delta != null) {
+      deltaText = `${formatDelta(hud.delta)} VS PB GHOST`;
+      deltaClass += hud.delta <= 0 ? ' ahead' : ' behind';
+    } else if (hud.previousBest != null) {
+      deltaText = `PB ${hud.scoreType === 'time' ? formatTimeShort(hud.previousBest) : formatThreshold(hud.previousBest, hud.scoreType)}  //  NO GHOST YET`;
+    } else {
+      deltaText = 'FIRST RUN  //  SET THE BENCHMARK';
+    }
+    if (this._hudCache.delta !== deltaText + deltaClass) {
+      this._hudCache.delta = deltaText + deltaClass;
+      e['hud-delta'].textContent = deltaText;
+      e['hud-delta'].className = deltaClass;
+    }
+
+    // Lap / objective block.
+    let objLabel = 'LAP', objMain = `${hud.lap}<span>/${hud.totalLaps}</span>`, objSub = `CP ${hud.cp}/${hud.cpCount}`;
+    if (hud.isMusic) {
+      objLabel = 'RALLY LOOP';
+      objMain = `${hud.lapsDone + 1}`;
+      objSub = `CHECKPOINT ${hud.cp}/${hud.cpCount}`;
+    } else if (hud.isMusic === false) {
+      objSub = `CHECKPOINT ${hud.cp}/${hud.cpCount}`;
+    }
+    if (this._hudCache.obj !== objLabel + objMain + objSub) {
+      this._hudCache.obj = objLabel + objMain + objSub;
+      e['hud-obj-label'].textContent = objLabel;
+      e['hud-obj-main'].innerHTML = objMain;
+      e['hud-obj-sub'].textContent = objSub;
+    }
+    this._setHudText('hud-speed', String(Math.max(0, Math.round(hud.speedKmh))).padStart(3, '0'));
+    this._setHudText('hud-gear', String(hud.gear));
+    this._setHudText('hud-top', String(hud.topSpeed));
+    this._setHudText('hud-bestlap', hud.bestLapMs != null ? formatTimeShort(hud.bestLapMs) : '--');
+    const pct = clamp(hud.speedKmh / Math.max(1, this.raceInfo.vehicleView?.stats.topSpeed || 300), 0, 1) * 100;
+    if (this._hudCache.speedFill !== pct.toFixed(1)) {
+      this._hudCache.speedFill = pct.toFixed(1);
+      e['hud-speed-fill'].style.strokeDasharray = `${pct.toFixed(1)} 100`;
+    }
+    const thr = Math.round(clamp(hud.throttle, 0, 1) * 100);
+    const brk = Math.round(clamp(hud.brake, 0, 1) * 100);
+    if (this._hudCache.thr !== thr) { this._hudCache.thr = thr; e['hud-throttle'].style.height = `${thr}%`; }
+    if (this._hudCache.brk !== brk) { this._hudCache.brk = brk; e['hud-brake'].style.height = `${brk}%`; }
+
+    // Drift panel.
+    const showDrift = hud.isMusic || hud.driftScore > 0 || hud.drifting || hud.scoreType === 'drift';
+    const driftClass = `drift-panel ${showDrift ? 'visible' : ''} ${hud.drifting ? 'active' : ''}`;
+    if (this._hudCache.driftClass !== driftClass) { this._hudCache.driftClass = driftClass; e['hud-drift'].className = driftClass; }
+    this._setHudText('hud-drift-score', formatScore(hud.isMusic ? hud.musicScore : hud.driftScore));
+    const driftFill = Math.round(clamp(hud.driftTime / 5, 0, 1) * 100);
+    if (this._hudCache.driftFill !== driftFill) { this._hudCache.driftFill = driftFill; e['hud-drift-fill'].style.width = `${driftFill}%`; }
+    const driftSub = hud.drifting
+      ? `COMBO ×${(1 + 0.5 * clamp(hud.driftTime / 5, 0, 1)).toFixed(2)}  //  ANGLE ${Math.round(Math.atan(hud.slip) * 180 / Math.PI)}°`
+      : (hud.isMusic ? 'SPEED + DRIFT + CHECKPOINTS + MEASURES' : (hud.scoreType === 'drift' ? 'HANDBRAKE + STEER TO INITIATE' : 'SLIDE TO BUILD SCORE'));
+    this._setHudText('hud-drift-sub', driftSub);
+
+    // Wrong way.
+    const wrongClass = `hud-wrongway ${hud.wrongWay ? 'show' : ''}`;
+    if (this._hudCache.wrong !== wrongClass) { this._hudCache.wrong = wrongClass; e['hud-wrongway'].className = wrongClass; }
+
+    // Countdown / GO.
+    let countdownText = '', countdownClass = 'hud-countdown';
+    if (hud.state === 'countdown') countdownText = String(hud.countdown);
+    else if (hud.goFlash > 0) { countdownText = 'GO'; countdownClass += ' go show'; }
+    if (countdownText) countdownClass += ' show';
+    if (this._lastCountdownText !== countdownText) {
+      this._lastCountdownText = countdownText;
+      e['hud-countdown'].textContent = countdownText;
+      e['hud-countdown'].className = countdownClass;
+      if (countdownText) {
+        try {
+          e['hud-countdown'].animate(
+            [{ transform: 'translate(-50%, -50%) scale(1.55)', opacity: 0 }, { transform: 'translate(-50%, -50%) scale(1)', opacity: 1 }],
+            { duration: 300, easing: 'cubic-bezier(.16,.88,.3,1)' }
+          );
+        } catch { /* Web Animations unavailable */ }
+      }
+    }
+
+    // Lap times list.
+    const timesText = hud.lapTimes.length
+      ? hud.lapTimes.slice(-3).map((t, i) => `<div><span>LAP ${hud.lapTimes.length - Math.min(3, hud.lapTimes.length) + i + 1}</span><b>${formatTime(t)}</b></div>`).join('')
+      : '';
+    if (this._hudCache.lapTimes !== timesText) {
+      this._hudCache.lapTimes = timesText;
+      e['hud-laptimes'].innerHTML = timesText;
+    }
+
+    // Music Rally panel.
+    if (hud.isMusic && e['hud-rally']) {
+      const bs = hud.beatState;
+      const rally = e['hud-rally'];
+      if (bs) {
+        const sec = bs.section || { name: 'RALLY', accent: '#39c6ff', energy: 0.75 };
+        const pulse = Math.pow(1 - clamp(bs.beatPhase, 0, 1), 2.2) * (bs.energy ?? 0.75);
+        rally.style.setProperty('--sec-accent', sec.accent || '#39c6ff');
+        rally.style.setProperty('--beat', pulse.toFixed(3));
+        this._setHudText('hud-rally-mode', bs.mode === 'audio' ? 'LIVE AUDIO' : 'BEAT CLOCK');
+        this._setHudText('hud-rally-section', sec.name || 'RALLY');
+        this._setHudText('hud-rally-measure', `MEASURE ${String(Math.max(0, bs.measure) + 1).padStart(2, '0')} / ${String(bs.totalMeasures).padStart(2, '0')}`);
+        this._setHudText('hud-rally-score', formatScore(hud.musicScore));
+        const left = Math.max(0, Math.ceil(bs.secondsLeft));
+        this._setHudText('hud-rally-left', `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`);
+        const fill = clamp(bs.seconds / Math.max(0.1, bs.duration), 0, 1) * 100;
+        if (this._hudCache.rallyFill !== fill.toFixed(1)) { this._hudCache.rallyFill = fill.toFixed(1); e['hud-rally-fill'].style.width = `${fill.toFixed(1)}%`; }
+        const activeBeat = ((bs.beatInMeasure % this._beatEls.length) + this._beatEls.length) % this._beatEls.length;
+        if (this._hudCache.beat !== activeBeat || this._hudCache.beatEvent !== bs.beatEvent) {
+          this._hudCache.beat = activeBeat; this._hudCache.beatEvent = bs.beatEvent;
+          this._beatEls.forEach((el, i) => {
+            el.classList.toggle('on', i === activeBeat);
+            el.classList.toggle('hit', i === activeBeat && bs.beatEvent);
+          });
+        }
+        const warning = bs.mode === 'audio' ? '' : 'AUDIO ASSET MISSING • LIVE BEAT CLOCK ACTIVE';
+        this._setHudText('hud-rally-warning', warning);
+      } else {
+        this._setHudText('hud-rally-mode', hud.musicMode === 'audio' ? 'AUDIO READY' : 'BEAT CLOCK');
+        this._setHudText('hud-rally-section', 'STANDBY');
+        this._setHudText('hud-rally-measure', `MEASURE 00 / ${String(this.raceInfo.totalMeasures || 0).padStart(2, '0')}`);
+        this._setHudText('hud-rally-warning', hud.musicMode === 'audio' ? '' : 'AUDIO ASSET MISSING • LIVE BEAT CLOCK ACTIVE');
+        this._setHudText('hud-rally-score', '0');
+        this._setHudText('hud-rally-left', formatTime(Math.round((this.raceInfo.rallyDuration || 0) * 1000)).slice(0, 5));
+      }
+    }
+
+    // Minimap at ~30 fps.
+    this._hudFrame = (this._hudFrame + 1) % 2;
+    if (this._hudFrame === 0) this._drawMinimap(hud);
+  }
+
+  _drawMinimap(hud) {
+    const canvas = this.hudEl?.['hud-map'];
+    const geo = this.raceGeo;
+    if (!canvas || !geo || !this._mapInfo) return;
+    this._setHudText('hud-map-progress', `${Math.round(((hud.progress || 0) * 100 + 100) % 100)}%`);
+    const ctx = canvas.getContext('2d');
+    const { minX, maxX, minZ, maxZ, w, h, pad } = this._mapInfo;
+    const sx = (w - pad * 2) / (maxX - minX || 1), sz = (h - pad * 2) / (maxZ - minZ || 1);
+    const scale = Math.min(sx, sz);
+    const ox = (w - (maxX - minX) * scale) / 2, oz = (h - (maxZ - minZ) * scale) / 2;
+    const X = (x) => ox + (x - minX) * scale;
+    const Z = (z) => oz + (z - minZ) * scale;
+    ctx.clearRect(0, 0, w, h);
+
+    // Track outline.
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const trace = () => {
+      ctx.beginPath();
+      for (let i = 0; i <= geo.N; i++) {
+        const s = geo.samples[i % geo.N];
+        const x = X(s.pos.x), y = Z(s.pos.z);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+    };
+    trace(); ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 9; ctx.stroke();
+    trace(); ctx.strokeStyle = 'rgba(225,238,250,.78)'; ctx.lineWidth = 3.2; ctx.stroke();
+
+    // Checkpoints.
+    this.raceCheckpoints.forEach((f, i) => {
+      const s = geo.samples[Math.round(f * geo.N) % geo.N];
+      const x = X(s.pos.x), y = Z(s.pos.z);
+      const next = i === hud.cp;
+      ctx.beginPath(); ctx.arc(x, y, next ? 4.6 : 2.7, 0, Math.PI * 2);
+      ctx.fillStyle = next ? '#5fe8ff' : 'rgba(180,205,225,.55)';
+      ctx.fill();
+      if (next) { ctx.strokeStyle = 'rgba(95,232,255,.35)'; ctx.lineWidth = 5; ctx.stroke(); }
+    });
+    // Start line.
+    const s0 = geo.samples[0];
+    ctx.save(); ctx.translate(X(s0.pos.x), Z(s0.pos.z)); ctx.rotate(-s0.heading);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(-1.5, -6, 3, 12); ctx.restore();
+
+    // Ghost.
+    const ghost = this.game.race?.ghostMesh;
+    if (ghost?.visible) {
+      ctx.beginPath(); ctx.arc(X(ghost.position.x), Z(ghost.position.z), 4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(88,233,255,.85)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(88,233,255,.35)'; ctx.lineWidth = 4; ctx.stroke();
+    }
+    // Player arrow.
+    const car = this.game.race?.physics;
+    if (car) {
+      const px = X(car.position.x), py = Z(car.position.z);
+      const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+      ctx.save(); ctx.translate(px, py);
+      ctx.beginPath();
+      ctx.moveTo(fx * 9, fz * 9);
+      ctx.lineTo(-fz * 5.2 - fx * 4, fx * 5.2 - fz * 4);
+      ctx.lineTo(-fz * 2.2 - fx * 2, fx * 2.2 - fz * 2);
+      ctx.lineTo(fz * 2.2 - fx * 2, -fx * 2.2 - fz * 2);
+      ctx.lineTo(fz * 5.2 - fx * 4, -fx * 5.2 - fz * 4);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.strokeStyle = '#1f9bff'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  _hudToast(text, sub = '', kind = '') {
+    if (!this.hudActive) return;
+    const host = this.hudEl?.['hud-toasts'] || document.getElementById('hud-toasts');
+    if (!host) return;
+    const div = document.createElement('div');
+    div.className = `hud-toast ${kind}`;
+    div.innerHTML = `<b>${escapeHTML(text)}</b>${sub ? `<span>${escapeHTML(sub)}</span>` : ''}`;
+    host.prepend(div);
+    while (host.children.length > 3) host.lastChild.remove();
+    setTimeout(() => { div.classList.add('out'); setTimeout(() => div.remove(), 280); }, 2400);
+  }
+
+  onCheckpoint(info) {
+    this._hudToast(`CHECKPOINT ${String(info.number).padStart(2, '0')} / ${String(info.total).padStart(2, '0')}`, `SPLIT ${formatTime(info.splitMs)}`);
+  }
+
+  onLap(info) {
+    const best = info.lapTimeMs <= info.bestLapMs ? 'NEW BEST LAP' : `BEST ${formatTimeShort(info.bestLapMs)}`;
+    this._hudToast(`LAP ${info.lap} / ${info.total}`, `${formatTime(info.lapTimeMs)}  //  ${best}`, info.lapTimeMs <= info.bestLapMs ? 'good' : '');
+  }
+
+  onCollision(info) {
+    this._hudToast('CONTACT', `BARRIER HIT ${info.collisions} — CLEAN BONUS LOST`, 'bad');
+  }
+
+  onReset() {
+    this._hudToast('BACK ON TRACK', 'CAR RESET — MOMENTUM LOST');
+  }
+
+  onSection(info) {
+    if (!this.hudActive) return;
+    const el = this.hudEl?.['hud-section'];
+    if (!el) return;
+    el.style.setProperty('--sec-accent', info.accent || '#39c6ff');
+    el.querySelector('b').textContent = info.name || 'RALLY';
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(this._sectionTimer);
+    this._sectionTimer = setTimeout(() => el.classList.remove('show'), 2700);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Pause + results
+  // ---------------------------------------------------------------------------------------
+  showPause() {
+    this.pauseOpen = true;
+    // Pause is a real focusable modal: menu navigation must run while the HUD stays visible.
+    this._hudBeforePause = this.hudActive;
+    this.hudActive = false;
+    this.modalRoot.innerHTML = `
+      <div class="modal-layer pause-layer open">
+        <div class="modal-backdrop"></div>
+        <div class="modal pause-modal glass">
+          <span class="eyebrow">VANTAGE RACE CLUB // PAUSED</span>
+          <h2>RUN PAUSED</h2>
+          <p class="pause-sub">${escapeHTML(this.raceInfo?.eventName || 'Time Attack')} — the timer and music are frozen.</p>
+          <div class="pause-actions">
+            <button class="btn primary" data-focus data-focus-key="pause:resume" data-action="pause-resume" data-help="Return to the race. Timer and music resume together.">RESUME RACE</button>
+            <button class="btn secondary" data-focus data-focus-key="pause:restart" data-action="pause-restart" data-help="Restart this event from the countdown.">RESTART RUN</button>
+            <button class="btn ghost" data-focus data-focus-key="pause:quit" data-action="pause-quit" data-help="Abandon this run and return to the event menu.">QUIT TO EVENT MENU</button>
+          </div>
+          <div class="pause-hint"><kbd>ESC</kbd> / <kbd>START</kbd> RESUME &nbsp;•&nbsp; <kbd>◀ ▶ ▲ ▼</kbd> NAVIGATE &nbsp;•&nbsp; <kbd>A</kbd> SELECT</div>
+        </div>
+      </div>`;
+    this._refreshChromeVisibility();
+    this.root.classList.add('no-chrome');
+    this.focus.refresh('pause:resume');
+  }
+
+  hidePause() {
+    const restoreHud = !!this._hudBeforePause;
+    this.pauseOpen = false;
+    this._hudBeforePause = false;
+    this.modalRoot.innerHTML = '';
+    this.hudActive = restoreHud;
+    this._refreshChromeVisibility();
+    this.root.classList.toggle('no-chrome', this.hudActive);
+  }
+
+  _resultMarkup(s) {
+    if (s.failed) {
+      return `
+        <div class="modal-layer result-layer open">
+          <div class="modal-backdrop"></div>
+          <div class="modal result-modal failed glass">
+            <div class="result-head">
+              <span class="eyebrow">RUN INVALID // ${escapeHTML((s.eventName || '').toUpperCase())}</span>
+              <h2>RUN FAILED</h2>
+              <div class="result-reason">${escapeHTML(s.reason || 'The run did not meet the event conditions.')}</div>
+              <p class="result-fail-copy">Precision events are strict: any barrier contact or expired time limit voids the attempt. Nothing was lost. Reset and go again.</p>
+            </div>
+            <div class="result-actions">
+              <button class="btn primary" data-focus data-focus-key="result:retry" data-action="result-retry" data-help="Restart this event immediately.">RETRY EVENT</button>
+              <button class="btn secondary" data-focus data-focus-key="result:continue" data-action="result-continue" data-help="Return to the event menu.">BACK TO EVENT MENU</button>
+              <button class="btn ghost" data-focus data-focus-key="result:garage" data-action="result-garage" data-help="Open the garage to prepare another vehicle.">GARAGE</button>
+              <button class="btn ghost" data-focus data-focus-key="result:menu" data-action="result-menu" data-help="Return to the main menu.">MAIN MENU</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    const medal = s.medal || 'none';
+    const xp = s.xp || { beforeInfo: { level: 1, name: 'New Arrival', progress: 0 }, afterInfo: { level: 1, name: 'New Arrival', progress: 0 }, gain: 0 };
+    const promoted = xp.afterInfo.level > xp.beforeInfo.level;
+    const scoreType = s.scoreType || 'time';
+    const scoreDisp = scoreType === 'time' ? formatTime(s.timeMs) : scoreType === 'topSpeed' ? `${Math.round(s.score)} km/h` : formatScore(s.score);
+    const lapRows = (s.lapTimes || []).map((t, i) => `<div><span>LAP ${i + 1}</span><b>${formatTime(t)}</b></div>`).join('');
+    const th = s.thresholds || {};
+    const tierMedals = th.bronze != null ? `<div class="result-medals"><div>${medalDot('bronze')}<small>BRONZE</small><b>${formatThreshold(th.bronze, s.mode === 'time_attack' ? 'time' : scoreType)}</b></div><div class="${medal === 'silver' || medal === 'gold' ? 'hit' : ''}">${medalDot('silver')}<small>SILVER</small><b>${formatThreshold(th.silver, s.mode === 'time_attack' ? 'time' : scoreType)}</b></div><div class="${medal === 'gold' ? 'hit' : ''}">${medalDot('gold')}<small>GOLD</small><b>${formatThreshold(th.gold, s.mode === 'time_attack' ? 'time' : scoreType)}</b></div></div>` : '';
+    const unlocks = this.game.missionManager.getUnlockHints().filter((h) => h.need > 0).slice(0, 2);
+    const bestLine = s.isPB ? 'NEW PERSONAL BEST' : `BEST ${s.previousBest != null ? formatThreshold(s.previousBest, scoreType) : '—'}`;
+    return `
+      <div class="modal-layer result-layer open">
+        <div class="modal-backdrop"></div>
+        <div class="modal result-modal glass" style="--tier:${medal === 'gold' ? '#ffd66b' : medal === 'silver' ? '#cdd6e2' : medal === 'bronze' ? '#d68a4b' : '#5f7286'}">
+          <div class="result-top">
+            <div class="result-heading">
+              <span class="eyebrow">${s.mode === 'time_attack' ? 'TIME ATTACK COMPLETE' : categoryLabel(s.category).toUpperCase() + ' COMPLETE'} // ${escapeHTML((s.eventName || '').toUpperCase())}</span>
+              <h2>${scoreType === 'time' ? 'FINISH' : scoreLabel(scoreType)}</h2>
+              <div class="result-time">${scoreDisp}</div>
+              <div class="result-subline"><span>${escapeHTML(s.vehicleName)}</span><i></i><span>${classLabel(s.classId).toUpperCase()} CLASS</span><i></i><span>VPI ${s.snapshot?.vpi ?? '—'}</span>${s.isPB ? '<span class="pb-chip">NEW PERSONAL BEST</span>' : `<span class="best-chip">${escapeHTML(bestLine)}</span>`}</div>
+            </div>
+            <div class="result-medal-wrap">
+              <div class="result-medal ${medal}">${medal === 'none' ? 'FINISHED' : medal.toUpperCase()}${medal !== 'none' ? `<small>${th && th[medal] != null ? 'TARGET ' + formatThreshold(th[medal], s.mode === 'time_attack' ? 'time' : scoreType) : 'MEDAL EARNED'}</small>` : '<small>NO MEDAL TARGET REACHED</small>'}</div>
+              ${s.leaderboardPosition ? `<div class="lb-pos">LEADERBOARD <b>#${s.leaderboardPosition}</b></div>` : ''}
+            </div>
+          </div>
+          ${tierMedals}
+          <div class="result-grid">
+            <div class="result-stats">
+              <div class="panel-section-title"><span>RUN DATA</span><span>${s.isMusic ? 'MUSIC RALLY' : 'RACE SESSION'}</span></div>
+              <div class="rs-row"><span>BEST LAP</span><b>${formatTimeShort(s.bestLapMs)}</b></div>
+              ${s.mode === 'mission' && scoreType !== 'time' ? `<div class="rs-row"><span>${scoreLabel(scoreType)}</span><b>${scoreDisp}</b></div>` : ''}
+              ${s.topSpeed != null ? `<div class="rs-row"><span>TOP SPEED</span><b>${Math.round(s.topSpeed)} KM/H</b></div>` : ''}
+              ${s.avgSpeed != null ? `<div class="rs-row"><span>AVERAGE SPEED</span><b>${Math.round(s.avgSpeed)} KM/H</b></div>` : ''}
+              <div class="rs-row"><span>CONTACT</span><b class="${s.clean ? 'good' : 'warn'}">${s.clean ? 'CLEAN RUN — ZERO CONTACT' : `${s.collisions} BARRIER HIT${s.collisions === 1 ? '' : 'S'}`}</b></div>
+              ${s.driftScore > 0 ? `<div class="rs-row"><span>DRIFT SCORE</span><b>${formatScore(s.driftScore)}</b></div>` : ''}
+              <div class="rs-row"><span>DISTANCE</span><b>${s.distanceKm ?? '—'} KM</b></div>
+              ${lapRows ? `<div class="result-laps"><small>LAP TIMES</small>${lapRows}</div>` : ''}
+              ${s.isMusic ? `<div class="result-music-note ${s.musicMode === 'audio' ? 'ok' : 'warn'}">${s.musicMode === 'audio' ? 'SUPPLIED SOUNDTRACK PLAYED IN SYNC.' : 'MUSIC RALLY RAN ON THE LIVE BEAT CLOCK — AUDIO ASSET WAS MISSING.'}</div>` : ''}
+            </div>
+            <div class="result-rewards">
+              <div class="panel-section-title"><span>REWARDS</span><span>${s.rank > s.prevRank ? (s.rank === 3 ? 'GOLD REWARD' : s.rank === 2 ? 'SILVER REWARD' : 'BRONZE REWARD') : 'PERSONAL BEST BONUS'}</span></div>
+              <div class="reward-big"><div><small>CREDITS EARNED</small><b data-roll="credits" class="${s.credits > 0 ? 'earn' : ''}">+${formatScore(s.credits)}</b></div><div><small>VEHICLE VXP</small><b data-roll="xp" class="${s.xpGain > 0 ? 'earn' : ''}">+${formatScore(s.xpGain)}</b></div></div>
+              <div class="xp-level-row"><span>${escapeHTML(s.vehicleName)} — VXP LV ${xp.beforeInfo.level} ${xp.beforeInfo.name.toUpperCase()}</span><span>→ LV ${xp.afterInfo.level} ${xp.afterInfo.name.toUpperCase()}</span></div>
+              <div class="xp-bar"><i style="width:${(xp.afterInfo.progress * 100).toFixed(1)}%"></i></div>
+              ${promoted ? `<div class="level-up">LEVEL UP — ${xp.afterInfo.name.toUpperCase()}. Check the garage for newly unlocked paint finishes.</div>` : `<small class="xp-next">${xp.afterInfo.nextThreshold ? `${formatScore(xp.afterInfo.toNext)} VXP to level ${xp.afterInfo.level + 1} — ${xp.afterInfo.nextName}.` : 'Maximum vehicle level reached.'}</small>`}
+              <div class="reward-notes">
+                <p>${s.isMusic ? (s.isPB ? 'A new Music Rally best score was saved.' : 'Your Music Rally best score was kept.') : (s.isPB ? 'A new class best and ghost were saved.' : 'Your class best and ghost were kept.')} ${s.rank > s.prevRank ? 'This run improved your medal tier.' : 'Repeat runs earn diminishing VXP.'}</p>
+                ${unlocks.length && s.mode === 'mission' ? `<p class="unlock-note">NEXT UNLOCKS: ${unlocks.map((u) => `${escapeHTML(u.name)} (${Math.min(u.completed, u.need)}/${u.need} missions)`).join(' • ')}</p>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="result-actions">
+            <button class="btn primary" data-focus data-focus-key="result:retry" data-action="result-retry" data-help="Restart this event immediately with the same vehicle.">RETRY <span class="btn-arrow">↻</span></button>
+            <button class="btn secondary" data-focus data-focus-key="result:continue" data-action="result-continue" data-help="Return to the event browser.">CONTINUE →</button>
+            <button class="btn ghost" data-focus data-focus-key="result:garage" data-action="result-garage" data-help="Open the garage to spend rewards or change vehicle.">GARAGE</button>
+            <button class="btn ghost" data-focus data-focus-key="result:menu" data-action="result-menu" data-help="Return to the main menu.">MAIN MENU</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  showResult(summary) {
+    this.resultOpen = true;
+    this.hudActive = false;
+    this.pauseOpen = false;
+    this._hudBeforePause = false;
+    this.screen = 'race';
+    this.screenRoot.innerHTML = '';
+    this.hudRoot.innerHTML = '';
+    this.modalRoot.innerHTML = this._resultMarkup(summary);
+    this.root.classList.remove('is-hud');
+    this._refreshChromeVisibility();
+    this.root.classList.add('no-chrome');
+    this.focus.refresh('result:retry');
+    // Keep the headline (time, medal, vehicle) in view on short screens. The focused
+    // Retry button may sit lower in the modal; navigation scrolls to it when needed.
+    const modal = this.modalRoot.querySelector('.modal');
+    if (modal) modal.scrollTop = 0;
+    // Reward counters roll up from zero and tick for each step.
+    const creditsEl = this.modalRoot.querySelector('[data-roll="credits"]');
+    if (creditsEl && summary.credits > 0) this._rollNumber(creditsEl, 0, summary.credits, { prefix: '+', format: formatScore, duration: 1000 });
+    const xpEl = this.modalRoot.querySelector('[data-roll="xp"]');
+    if (xpEl && summary.xpGain > 0) this._rollNumber(xpEl, 0, summary.xpGain, { prefix: '+', format: formatScore, duration: 850 });
+  }
+
+  hideModals() {
+    this.modalRoot.innerHTML = '';
+    this.resultOpen = false;
+    this.pauseOpen = false;
+    this.compareOpen = false;
+    this._hudBeforePause = false;
+    this._refreshChromeVisibility();
+  }
+}
+
+function prettyKey(code) {
+  if (!code) return '—';
+  const map = { Space: 'SPACE', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', ShiftLeft: 'L-SHIFT', ShiftRight: 'R-SHIFT', ControlLeft: 'L-CTRL', ControlRight: 'R-CTRL', AltLeft: 'L-ALT', AltRight: 'R-ALT', Enter: 'ENTER', Escape: 'ESC', Tab: 'TAB', Backspace: 'BACKSPACE', CapsLock: 'CAPS', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', NumpadEnter: 'NUM ENTER', NumpadAdd: 'NUM +', NumpadSubtract: 'NUM -', NumpadMultiply: 'NUM *', NumpadDivide: 'NUM /', NumpadDecimal: 'NUM .' };
+  if (map[code]) return map[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return 'NUM ' + code.slice(6);
+  return code.toUpperCase();
+}

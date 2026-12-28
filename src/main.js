@@ -1,0 +1,636 @@
+import '@fontsource/barlow-condensed/500.css';
+import '@fontsource/barlow-condensed/600.css';
+import '@fontsource/barlow-condensed/700.css';
+import '@fontsource/barlow-condensed/800.css';
+import '@fontsource/barlow-condensed/900.css';
+import '@fontsource/inter/400.css';
+import '@fontsource/inter/500.css';
+import '@fontsource/inter/600.css';
+import '@fontsource/inter/700.css';
+import './style.css';
+
+import { CONFIG } from './data/config.js';
+import { TRACKS, TRACK_BY_ID } from './data/tracks.js';
+import { MUSIC_TRACKS } from './data/music.js';
+import { buildPreloadManifest, ROOM_TRANSITION } from './data/audio.js';
+import { SaveManager } from './systems/SaveManager.js';
+import { MissionManager } from './systems/MissionManager.js';
+import { InputManager } from './systems/InputManager.js';
+import { RaceManager } from './systems/RaceManager.js';
+import { AudioManager } from './audio/AudioManager.js';
+import { WorldView } from './world/WorldView.js';
+import { UIManager } from './ui/UIManager.js';
+import { getVehicleView, upgradeCost } from './systems/VehicleSystem.js';
+import { formatScore, deepClone } from './systems/utils.js';
+
+/**
+ * Game orchestrator. Owns the live systems, connects UI actions to races and keeps
+ * the 3D world, audio, save profile and controller state in step.
+ */
+class Game {
+  constructor() {
+    const canvas = document.getElementById('world');
+    this.starting = false;
+    this.lastRaceConfig = null;
+    this._previewKey = null;
+    this._booted = false;
+    this._lastTime = 0;
+    this._lastFrame = 0;
+    this._mainVisited = false;      // first main-menu visit in this session plays the title sequence once
+    this._transitioning = false;
+    this._roomTransitionInfo = null;
+
+    this.saveManager = new SaveManager();
+    this.audio = new AudioManager();
+    this.input = new InputManager();
+    this.view = new WorldView(canvas, this.saveManager.data.settings.graphics);
+    this.missionManager = new MissionManager(this.saveManager);
+    this.race = new RaceManager({
+      saveManager: this.saveManager,
+      missionManager: this.missionManager,
+      audio: this.audio,
+      input: this.input,
+      view: this.view,
+      callbacks: this._makeRaceCallbacks()
+    });
+    this.ui = new UIManager(this);
+
+    this.input.onAnyInput = () => { this.audio.unlock(); };
+    this.input.onPause = () => { this._requestPause(); };
+    this.input.onGamepadChange = (connected) => {
+      if (!this._booted) return;
+      if (connected) {
+        this.ui.toast('Controller connected. Standard gamepad layout is ready.', 'success', 2600);
+        this.audio.sfx('message');
+      } else {
+        this.ui.toast('Controller disconnected. Keyboard controls remain active.', 'info', 3200);
+        this.audio.sfx('message');
+      }
+      this.ui._renderChrome();
+    };
+
+    this._loop = this._loop.bind(this);
+    this.applySettings();
+  }
+
+  get save() { return this.saveManager; }
+
+  _makeRaceCallbacks() {
+    return {
+      onHud: (hud) => { this.ui?.updateHud(hud); },
+      onFinish: (summary) => { this._handleRaceEnd(summary); },
+      onFail: (summary) => { this._handleRaceEnd(summary); },
+      onCheckpoint: (info) => { this.ui?.onCheckpoint(info); },
+      onLap: (info) => { this.ui?.onLap(info); },
+      onCollision: (info) => { this.ui?.onCollision(info); },
+      onReset: () => { this.ui?.onReset(); },
+      onSection: (info) => { this.ui?.onSection(info); }
+    };
+  }
+
+  boot() {
+    const save = this.saveManager.data;
+    const view = getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');
+    // Preload every supplied audio file (menu tracks, room tracks, rally tracks, SFX) once at boot.
+    this.audio.preload(buildPreloadManifest(MUSIC_TRACKS));
+    // Title screen music: titleintro loops while the visitor stays on the title.
+    this.audio.playTitleIntro();
+    this.view.showShowroom(view, 'menu');
+    this.ui.showBoot();
+    this.input.setPhase('menu');
+    this._booted = true;
+    this._lastTime = performance.now();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (this.race && (this.race.state === 'countdown' || this.race.state === 'running') && !this.race.paused) {
+          this._requestPause();
+        }
+      }
+    });
+    window.addEventListener('beforeunload', () => { this.saveManager.flush(); });
+    window.addEventListener('pagehide', () => { this.saveManager.flush(); });
+
+    requestAnimationFrame(this._loop);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Main frame loop
+  // ---------------------------------------------------------------------------------------
+  _loop(now) {
+    requestAnimationFrame(this._loop);
+
+    const fpsLimit = Number(this.saveManager.data.settings.graphics.fpsLimit) || 0;
+    if (fpsLimit > 0) {
+      const interval = 1000 / fpsLimit;
+      if (now - this._lastFrame < interval - 1.2) return;
+      this._lastFrame = now;
+    }
+
+    const dt = Math.min(0.05, Math.max(0.0001, (now - this._lastTime) / 1000));
+    this._lastTime = now;
+
+    // Poll controller edges and keyboard menu events before anything consumes them.
+    this.input.update();
+    let events = this.input.consumeEvents();
+    if (events.length && !this.starting && !this.ui.loading && !this.ui.transitioning) {
+      // In the garage, Q / E rotate the showroom camera. Do not let those keys switch class tabs.
+      if (this.ui.screen === 'garage' && !this.ui.hudActive) {
+        events = events.filter((ev) => !(ev.type === 'tab' && ev.source === 'key'));
+      }
+      if (events.length) this.ui.handleInput(events);
+    }
+
+    const race = this.race;
+    if (race && (race.state === 'countdown' || race.state === 'running') && !race.paused) {
+      race.update(dt);
+    }
+
+    const showroomScreen = this.ui.screen === 'boot' || this.ui.screen === 'main' || this.ui.screen === 'garage';
+    const orbit = showroomScreen && !this.ui.resultOpen ? this.input.getOrbitInput() : 0;
+    this.view.update(dt, orbit);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Menu routing
+  // ---------------------------------------------------------------------------------------
+  _wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))); }
+
+  /**
+   * Enter a top-level room with the VANTAGE transition:
+   *   0.7 s  screen and music fade out
+   *   1.0 s  pure black screen
+   *          corner spinner appears while the next room is prepared (at least 0.52 s)
+   *   0.52 s fade into the room while its music starts
+   * Same-room navigation (tabs, categories, track choice) calls apply() directly.
+   */
+  changeRoom(room, apply) {
+    if (this.starting || this._transitioning) return false;
+    const from = this.ui.screen;
+    if (from === room || from === 'boot') { apply(); return true; }
+    this._transitioning = true;
+    this.ui.transitioning = true;
+    this.input.setPhase('menu');
+    this.audio.fadeOutMusic(ROOM_TRANSITION.fadeOutMs / 1000);
+    this.ui.beginRoomTransition();
+    const info = { from, to: room, startedAt: performance.now(), phases: ['fadeOut'], timings: {} };
+    this._roomTransitionInfo = info;
+    (async () => {
+      let targetRoom = room;
+      try {
+        await this.ui.roomFadeOut(ROOM_TRANSITION.fadeOutMs);
+        info.timings.fadeOutMs = Math.round(performance.now() - info.startedAt);
+        info.phases.push('black');
+        await this._wait(ROOM_TRANSITION.blackHoldMs);
+        info.timings.blackMs = Math.round(performance.now() - info.startedAt);
+        this.ui.roomShowSpinner();
+        info.phases.push('spinner');
+        const spinStart = performance.now();
+        info.timings.spinnerShownAt = Math.round(spinStart - info.startedAt);
+        await this._wait(60); // let the spinner paint before the next room is built
+        try {
+          apply();
+        } catch (err) {
+          console.error('[VANTAGE] Room transition failed.', err);
+          this.ui.toast('That room could not be opened. Returning to the main menu.', 'error', 3600);
+          targetRoom = 'main';
+          try { this._applyMain(); } catch { /* ignore */ }
+        }
+        info.to = targetRoom;
+        info.phases.push('roomReady');
+        info.timings.roomReadyAt = Math.round(performance.now() - info.startedAt);
+        const remain = ROOM_TRANSITION.spinnerMinMs - (performance.now() - spinStart);
+        if (remain > 0) await this._wait(remain);
+        if (targetRoom === 'main') this.audio.enterMainMenuMusic({ firstEntry: false });
+        else this.audio.playRoomMusic(targetRoom);
+        // Room reveal stinger: MAJOREnter when a major room opens, majorBack when the main menu returns.
+        this.audio.sfx(targetRoom === 'main' ? 'majorBack' : 'majorEnter');
+        info.phases.push('fadeIn');
+        await this.ui.roomFadeIn(ROOM_TRANSITION.fadeInMs);
+        info.timings.totalMs = Math.round(performance.now() - info.startedAt);
+        info.phases.push('done');
+      } finally {
+        this._transitioning = false;
+        this.ui.transitioning = false;
+        this.input.setPhase('menu');
+      }
+    })();
+    return true;
+  }
+
+  /** Stop any live run and clear race-only UI. Safe to call from every menu route. */
+  _stopRace() {
+    if (this.race && this.race.state !== 'idle') this.race.abort();
+    this.ui.hudRoot.innerHTML = '';
+    this.ui.hideModals();
+  }
+
+  enterGame() {
+    if (this.starting || this._transitioning) return;
+    this.audio.unlock();
+    this.input.setPhase('menu');
+    const firstEntry = !this._mainVisited;
+    this._mainVisited = true;
+    this._applyMain();
+    // First visit: titleintro's current pass finishes, then introtransition, then titlemain
+    // loops. Later visits: titlemain starts immediately.
+    this.audio.enterMainMenuMusic({ firstEntry });
+  }
+
+  /** Immediate main-menu apply (no transition). Called by enterGame and as a transition target. */
+  _applyMain() {
+    this._stopRace();
+    this.input.setPhase('menu');
+    this.ui.showMain();
+  }
+
+  showMain() {
+    if (this.starting) return;
+    this.changeRoom('main', () => this._applyMain());
+  }
+
+  openRecords() {
+    this.changeRoom('records', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.showRecords();
+    });
+  }
+
+  openSettings() {
+    this.changeRoom('settings', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.showSettings();
+    });
+  }
+
+  openCredits() {
+    this.changeRoom('credits', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.showCredits();
+    });
+  }
+
+  handleMainMenu(key) {
+    if (this.starting || this._transitioning) return;
+    this.audio.unlock();
+    if (key === 'play') {
+      this.audio.sfx('confirm');
+      this.openMissions('all', null);
+    } else if (key === 'garage') {
+      this.audio.sfx('confirm');
+      this.openGarage(null, {});
+    } else if (key === 'timeattack') {
+      this.audio.sfx('confirm');
+      this.openTimeAttack(this.ui.selectedTrackId || TRACKS[0].id);
+    } else if (key === 'musicrally') {
+      this.audio.sfx('confirm');
+      this.openMissions('music_rally', null);
+    } else if (key === 'records') {
+      this.audio.sfx('tab');
+      this.openRecords();
+    } else if (key === 'settings') {
+      this.audio.sfx('tab');
+      this.openSettings();
+    } else if (key === 'credits') {
+      this.audio.sfx('tab');
+      this.openCredits();
+    }
+  }
+
+  openMissions(category = 'all', missionId = null) {
+    if (this.starting) return;
+    this.changeRoom('missions', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.prepareMissionContext(category, missionId);
+      this.ui.showMissions();
+    });
+  }
+
+  openTimeAttack(trackId) {
+    if (this.starting) return;
+    this.changeRoom('timeattack', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.prepareTimeAttackContext(trackId);
+      this.ui.showTimeAttack();
+    });
+  }
+
+  openGarage(returnCtx = null, opts = {}) {
+    if (this.starting) return;
+    this.changeRoom('garage', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.showGarage(returnCtx || null, opts || {});
+      this.syncShowroom(this.ui.getGarageDisplayView(), 'garage');
+    });
+  }
+
+  returnFromGarage() {
+    if (this.starting) return;
+    const ret = this.ui.garageReturn;
+    this.ui.garageReturn = null;
+    if (!ret) { this.showMain(); return; }
+    if (ret.type === 'missions') this.openMissions(ret.category || 'all', ret.missionId || null);
+    else if (ret.type === 'timeattack') this.openTimeAttack(ret.trackId || TRACKS[0].id);
+    else this.showMain();
+  }
+
+  _routeRaceParent() {
+    const parent = this.ui.raceParent || {};
+    if (parent.type === 'missions') this.openMissions(parent.category || 'all', parent.missionId || null);
+    else if (parent.type === 'timeattack') this.openTimeAttack(parent.trackId || TRACKS[0].id);
+    else this.showMain();
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // 3D scene sync for menus
+  // ---------------------------------------------------------------------------------------
+  syncShowroom(view, mode = 'menu') {
+    if (!view) return;
+    this._previewKey = null;
+    this.view.showShowroom(view, mode);
+  }
+
+  _syncPreview(track, view) {
+    if (!track || !view) return;
+    const key = `${track.id}|${view.id}|${view.paintId}`;
+    if (this.view.mode === 'preview' && this._previewKey === key) return;
+    this.view.showTrackPreview(track, view);
+    this._previewKey = key;
+  }
+
+  _selectedVehicleView() {
+    const save = this.saveManager.data;
+    return getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');
+  }
+
+  syncMissionPreview() {
+    const mission = this.missionManager.getMission(this.ui.selectedMissionId);
+    const track = (mission && TRACK_BY_ID[mission.track]) || TRACKS[0];
+    this._syncPreview(track, this._selectedVehicleView());
+  }
+
+  syncTrackPreview() {
+    const track = TRACK_BY_ID[this.ui.selectedTrackId] || TRACKS[0];
+    this._syncPreview(track, this._selectedVehicleView());
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Launching and running races
+  // ---------------------------------------------------------------------------------------
+  launchMission(id) {
+    if (this.starting) return;
+    const mission = this.missionManager.getMission(id);
+    if (!mission) {
+      this.ui.toast('That event could not be found.', 'error');
+      this.audio.sfx('lock');
+      return;
+    }
+    const vehicleView = this._selectedVehicleView();
+    const eligibility = this.missionManager.checkEligibility(mission, vehicleView);
+    if (!eligibility.eligible) {
+      this.audio.sfx('lock');
+      const first = eligibility.reasons[0];
+      const message = first ? `${first.title} — ${first.detail}` : 'This vehicle is not eligible for the event.';
+      this.ui.toast(message, 'error', 4600);
+      return;
+    }
+    const trackDef = TRACK_BY_ID[mission.track];
+    if (!trackDef) {
+      this.ui.toast('The circuit for this event is missing from the track data.', 'error');
+      return;
+    }
+    this.audio.sfx('important');
+    this._beginRace({ type: 'mission', mission, trackDef, vehicleView, missionId: mission.id });
+  }
+
+  launchTimeAttack(trackId) {
+    if (this.starting) return;
+    const trackDef = TRACK_BY_ID[trackId];
+    if (!trackDef) {
+      this.ui.toast('That circuit could not be found.', 'error');
+      return;
+    }
+    const vehicleView = this._selectedVehicleView();
+    if (!vehicleView || !vehicleView.owned) {
+      this.audio.sfx('lock');
+      this.ui.toast('Select an owned vehicle in the garage before starting Time Attack.', 'error');
+      return;
+    }
+    this.audio.sfx('important');
+    this._beginRace({ type: 'time_attack', mission: null, trackDef, vehicleView, trackId: trackDef.id });
+  }
+
+  async _beginRace(config) {
+    if (this.starting || !config) return;
+    this.starting = true;
+    const { trackDef, vehicleView, mission } = config;
+    const isMusic = config.type === 'mission' && mission?.category === 'music_rally';
+    try {
+      this.ui.hideModals();
+      this.ui.hudRoot.innerHTML = '';
+      this.input.setPhase('menu');
+      this.audio.stopMusic();
+
+      const loadingTitle = isMusic ? 'SYNCING RALLY' : config.type === 'time_attack' ? 'PREPARING GRID' : 'PREPARING EVENT';
+      const loadingSub = isMusic
+        ? `${trackDef.name}. Probing the supplied soundtrack and starting grid.`
+        : `${mission ? mission.name + '  //  ' : ''}${trackDef.name}. Building the circuit.`;
+      this.ui.showLoading(loadingTitle, loadingSub);
+
+      // Give the browser one frame to paint the loading screen before heavy scene work.
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const startResult = await this.race.start({ ...config, callbacks: this._makeRaceCallbacks() });
+      this.lastRaceConfig = config;
+
+      const race = this.race;
+      const bs = race.beatSync;
+      const ref = race.reference || {};
+      const eyebrow = isMusic
+        ? 'MUSIC RALLY // LIVE RHYTHM'
+        : config.type === 'time_attack'
+          ? 'TIME ATTACK // CLASS RECORD'
+          : `${(CONFIG.categories[mission.category]?.label || 'Event').toUpperCase()} // MISSION`;
+      const fallbackBeats = (mission?.timeSignature || race.musicTrack?.timeSignature || [4, 4])[0] || 4;
+
+      this.ui.hideLoading();
+      this.ui.showHud({
+        geo: race.geo,
+        checkpoints: race.checkpoints,
+        trackDef,
+        vehicleView: race.vehicleView,
+        eventName: ref.eventName || trackDef.name,
+        subtitle: ref.subtitle || trackDef.subtitle,
+        eyebrow,
+        trackName: trackDef.name,
+        isMusic,
+        trackAccent: trackDef.accent,
+        beatsPerMeasure: bs?.beatsPerMeasure || fallbackBeats,
+        totalMeasures: bs?.totalMeasures || 0,
+        rallyDuration: bs?.duration || 0
+      });
+      this.input.setPhase('race');
+
+      if (isMusic && startResult?.musicMode !== 'audio') {
+        this.ui.toast('Soundtrack file not supplied yet — Music Rally is running on the labelled live beat clock.', 'info', 4400);
+      }
+    } catch (err) {
+      console.error('[VANTAGE] The session could not start.', err);
+      this.ui.hideLoading();
+      try { this.race.abort(); } catch { /* ignore */ }
+      this.input.setPhase('menu');
+      this.ui.toast('The session could not start. Check the console for details.', 'error', 4200);
+      this.starting = false;
+      this.showMain();
+      return;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  _handleRaceEnd(summary) {
+    this.input.setPhase('menu');
+    this.saveManager.flush();
+    this.ui.hideLoading();
+    this.ui.showResult(summary);
+  }
+
+  retryLast() {
+    if (this.starting) return;
+    const config = this.lastRaceConfig || this.race.config;
+    if (!config) { this.ui.toast('No previous run to retry.', 'error'); return; }
+    this._beginRace(config);
+  }
+
+  returnToRaceParent() {
+    if (this.starting || this._transitioning) return;
+    // The transition fades the result screen out; the target room's apply() stops the race.
+    this.input.setPhase('menu');
+    this._routeRaceParent();
+  }
+
+  quitToRaceParent() {
+    if (this.starting || this._transitioning) return;
+    this.input.setPhase('menu');
+    this._routeRaceParent();
+  }
+
+  openGarageFromResult() {
+    if (this.starting || this._transitioning) return;
+    const parent = this.ui.raceParent;
+    this.input.setPhase('menu');
+    this.openGarage(parent, {});
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Pause
+  // ---------------------------------------------------------------------------------------
+  _requestPause() {
+    const race = this.race;
+    if (this.starting || !race) return;
+    if (race.paused) { this.resumeFromPause(); return; }
+    if (!['countdown', 'running'].includes(race.state)) return;
+    if (!race.pause()) return;
+    this.ui.showPause();
+    this.input.setPhase('pause');
+    this.audio.sfx('back');
+  }
+
+  resumeFromPause() {
+    if (this.starting) return;
+    const race = this.race;
+    const wasPaused = !!race?.paused;
+    this.ui.hidePause();
+    if (wasPaused) race.resume();
+    this.input.setPhase(race && (race.state === 'countdown' || race.state === 'running') ? 'race' : 'menu');
+    this.audio.sfx('confirm');
+  }
+
+  restartFromPause() {
+    if (this.starting) return;
+    const config = this.lastRaceConfig || this.race.config;
+    this.ui.hidePause();
+    this.ui.hudRoot.innerHTML = '';
+    this.input.setPhase('menu');
+    if (!config) { this._stopRace(); this.showMain(); return; }
+    this._beginRace(config);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Garage transactions
+  // ---------------------------------------------------------------------------------------
+  unlockVehicle(id) {
+    const save = this.saveManager.data;
+    const view = getVehicleView(save, id);
+    if (!view) return { ok: false, message: 'Unknown vehicle.' };
+    if (view.owned) {
+      save.selectedVehicle = id;
+      this.saveManager.flush();
+      return { ok: true, name: view.name, vpi: view.vpi, message: `${view.name} is already in your garage and is now the active vehicle.` };
+    }
+    const cost = view.unlockCost;
+    if (save.credits < cost) {
+      return { ok: false, message: `Not enough credits for ${view.name}. It costs ${formatScore(cost)} CR; you have ${formatScore(save.credits)} CR.` };
+    }
+    save.credits -= cost;
+    save.vehicles[id].owned = true;
+    save.selectedVehicle = id;
+    this.saveManager.flush();
+    return { ok: true, name: view.name, vpi: view.vpi, message: `${view.name} added to your garage. VPI ${view.vpi}.` };
+  }
+
+  buyUpgrade(vehicleId, category) {
+    const save = this.saveManager.data;
+    const cfg = CONFIG.upgrades[category];
+    const view = getVehicleView(save, vehicleId);
+    if (!cfg || !view) return { ok: false, message: 'Unknown upgrade category.' };
+    if (!view.owned) return { ok: false, message: `Unlock ${view.name} before installing upgrades.` };
+    const level = view.upgrades[category] || 0;
+    if (level >= cfg.maxLevel) return { ok: false, message: `${cfg.name} is already at its maximum stage.` };
+    const cost = upgradeCost(view.base, category, level);
+    if (save.credits < cost) {
+      return { ok: false, message: `Not enough credits. ${cfg.name} stage ${level + 1} costs ${formatScore(cost)} CR; you have ${formatScore(save.credits)} CR.` };
+    }
+    const beforeVPI = view.vpi;
+    const beforeTier = view.tier.id;
+    save.credits -= cost;
+    save.vehicles[vehicleId].upgrades[category] = level + 1;
+    const after = getVehicleView(save, vehicleId);
+    this.saveManager.flush();
+    const tierNote = after.tier.id !== beforeTier ? ` — tier ${beforeTier} → ${after.tier.id}` : '';
+    return {
+      ok: true,
+      message: `${cfg.name} stage ${level + 1} installed — VPI ${beforeVPI} → ${after.vpi}${tierNote}.`,
+      vpiBefore: beforeVPI, vpiAfter: after.vpi
+    };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Settings
+  // ---------------------------------------------------------------------------------------
+  applySettings() {
+    const s = this.saveManager.data.settings;
+    this.view.applyGraphics(s.graphics);
+    this.audio.setVolumes(s.audio);
+    this.input.setKeyBindings(s.controls.keyboard);
+    this.input.setDriveOptions({ deadzone: s.controls.deadzone, steerCurve: s.controls.steerCurve });
+    this.saveManager.save();
+    this.ui?._renderChrome();
+  }
+
+  resetSettings() {
+    this.saveManager.data.settings = deepClone(CONFIG.defaultSettings);
+    this.applySettings();
+    this.saveManager.flush();
+  }
+}
+
+const game = new Game();
+window.__VANTAGE = game;
+game.boot();
