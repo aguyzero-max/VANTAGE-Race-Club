@@ -16,9 +16,9 @@ const ENGINE_PROFILES = {
 const MIDI = (n) => 440 * Math.pow(2, (n - 69) / 12);
 
 // Seconds of equal-power overlap at every supplied-music hand-over (track to track and loop
-// wrap). Supplied tracks start at full level but fade to silence in their last 10-15 ms, so
-// abutting them leaves an audible dip; blending the next pass over the outgoing tail removes it.
-const MENU_SEAM = 0.12;
+// wrap). Kept to 10 ms so each track plays to its natural end and the next pass starts at
+// once, with only the file's own short tail blended under the incoming start.
+const MENU_SEAM = 0.01;
 
 export class AudioManager {
   constructor() {

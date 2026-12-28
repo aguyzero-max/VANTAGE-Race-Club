@@ -83,14 +83,13 @@ All audio listed in `src/data/audio.js` is fetched and decoded once at boot.
   settles into frame. Input is ignored until the black is gone.
 - **Title screen**: `titleintro.ogg` loops, started as the splash text begins to fade.
 - **Seam-free joins**: every supplied-music hand-over (title intro loop, intro → transition,
-  transition → main, main loop and room loops) overlaps the next track 0.12 s over the
-  outgoing tail with an equal-power crossfade. The supplied files end with a short fade to
-  silence; the overlap hides it, so there is no dip or hole at any track start or end.
+  transition → main, main loop and room loops) overlaps the next track 10 ms (0.01 s) over the
+  outgoing tail with an equal-power crossfade. Each track plays to its natural end; the short
+  overlap blends the file's own fade to silence under the incoming start.
 - **First main-menu visit in a session**: the current `titleintro` pass finishes, then
-  `introtransistion.ogg` and `titlemain.ogg` play with that 0.12 s crossfade between them (the
-  chain starts 0.12 s before the pass boundary and each track starts 0.12 s before the
-  previous one ends), and `titlemain` loops. Later visits to the main menu start `titlemain`
-  directly.
+  `introtransistion.ogg` and `titlemain.ogg` play with that 10 ms crossfade between them (each
+  track starts 10 ms before the previous one ends), and `titlemain` loops. Later visits to the
+  main menu start `titlemain` directly.
 - **Room transitions**: going between the main menu and a major room (mission browser, Time
   Attack, garage, records, settings, credits) fades the screen and music out over 0.7 s,
   holds pure black for 1.0 s, shows a spinner in the bottom-right corner while the room is
