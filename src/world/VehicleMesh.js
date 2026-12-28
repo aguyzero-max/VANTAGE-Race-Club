@@ -87,7 +87,10 @@ function extrudeAcross(shape, width, bevel = 0.055) {
     depth, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 8, steps: 1
   });
   geo.rotateY(-Math.PI / 2);
-  geo.translate(width / 2, 0, 0);
+  // ExtrudeGeometry adds the bevel outside 0..depth on both ends, so the mesh runs from
+  // -(depth/2 + bevel) to +(depth/2 + bevel) after rotation. Translate by depth/2 (not
+  // width/2) to keep the body exactly centred on x = 0 and symmetric left to right.
+  geo.translate(depth / 2, 0, 0);
   geo.computeVertexNormals();
   return geo;
 }
@@ -227,13 +230,16 @@ export function createVehicleMesh(view, options = {}) {
   }
 
   // Wheels. Front wheel groups steer; all wheels spin with road speed.
+  // Both sides of an axle share the same outer tire face, set 1.25 cm inside the fender flare
+  // (flare outer face is W/2 + 0.0375), so the rear tire grows inward only.
   const wheels = { front: [], rear: [] };
-  for (const [sx, x] of [[-1, -W / 2 + 0.1], [1, W / 2 - 0.1]]) {
+  const WHEEL_FRONT_W = 0.27, WHEEL_REAR_W = 0.31, TIRE_OUTSET = 0.025;
+  for (const sx of [-1, 1]) {
     for (const [z, isFront] of [[wb / 2, true], [-wb / 2, false]]) {
       const wheel = new THREE.Group();
-      wheel.position.set(x, r, z);
+      const width = isFront ? WHEEL_FRONT_W : WHEEL_REAR_W;
+      wheel.position.set(sx * (W / 2 + TIRE_OUTSET - width / 2), r, z);
       wheel.rotation.order = 'YXZ';
-      const width = isFront ? 0.27 : 0.31;
       const tire = addMesh(wheel, new THREE.CylinderGeometry(r, r, width, 24), tireMat, null, [0, 0, Math.PI / 2]);
       tire.name = 'tire';
       addMesh(wheel, new THREE.CylinderGeometry(r * 0.64, r * 0.64, width + 0.018, 20), rimMat, null, [0, 0, Math.PI / 2]);
