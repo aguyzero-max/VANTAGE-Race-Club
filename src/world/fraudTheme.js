@@ -35,10 +35,12 @@ export function buildFraudTheme(ctx) {
   const at = (a, r) => [Math.sin(a) * r, Math.cos(a) * r];
 
   // ---- Portal layout ----------------------------------------------------------------------------
+  // Wide portal bays: big enough to see the pocket rooms while driving past.
+  const OUT_W = 7.0, OUT_H = 8.0, IN_W = 9.0, IN_H = 8.2;
   const portalOutAngles = Array.from({ length: 8 }, (_, k) => (k + 0.5) * (TAU / 8));
   const portalInAngles = Array.from({ length: 4 }, (_, k) => (k + 0.5) * (TAU / 4));
-  const holeOut = portalOutAngles.map((a) => ({ a, half: Math.atan2(1.18, Rout) }));
-  const holeIn = portalInAngles.map((a) => ({ a, half: Math.atan2(1.18, Rin) }));
+  const holeOut = portalOutAngles.map((a) => ({ a, half: Math.atan2(OUT_W / 2, Rout) }));
+  const holeIn = portalInAngles.map((a) => ({ a, half: Math.atan2(IN_W / 2, Rin) }));
 
   // ---- Hotel ring -------------------------------------------------------------------------------
   const hotel = new THREE.Group();
@@ -137,16 +139,16 @@ export function buildFraudTheme(ctx) {
     sconces.instanceMatrix.needsUpdate = true; sconces.frustumCulled = false;
     hotel.add(sconces);
   }
-  // Red velvet curtains flanking each portal.
+  // Red velvet curtains flanking each portal bay.
   {
     const list = [];
-    for (const a of portalOutAngles) for (const s of [-1, 1]) list.push({ a: a + (s * 1.55) / Rout, r: Rout - 0.34 });
-    for (const a of portalInAngles) for (const s of [-1, 1]) list.push({ a: a + (s * 1.55) / Rin, r: Rin + 0.34 });
-    const cur = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 4.6, 0.28), mats.curtain, list.length);
+    for (const a of portalOutAngles) for (const s of [-1, 1]) list.push({ a: a + (s * (OUT_W / 2 + 0.95)) / Rout, r: Rout - 0.5 });
+    for (const a of portalInAngles) for (const s of [-1, 1]) list.push({ a: a + (s * (IN_W / 2 + 0.95)) / Rin, r: Rin + 0.5 });
+    const cur = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, 7.6, 0.32), mats.curtain, list.length);
     const d = new THREE.Object3D();
     list.forEach((p, i) => {
       const [x, z] = at(p.a, p.r);
-      d.position.set(x, 2.3, z); d.rotation.set(0, p.a, 0); d.scale.set(1, 1, 1); d.updateMatrix();
+      d.position.set(x, 3.8, z); d.rotation.set(0, p.a, 0); d.scale.set(1, 1, 1); d.updateMatrix();
       cur.setMatrixAt(i, d.matrix);
     });
     cur.instanceMatrix.needsUpdate = true; cur.frustumCulled = false;
@@ -163,25 +165,35 @@ export function buildFraudTheme(ctx) {
   }
 
   // ---- Portals ----------------------------------------------------------------------------------
-  const makePortal = (a, radius, facing, glowMat, patchMat) => {
+  // lag: how far the portalOut / portalIn value must rise before this bay opens (staggered doors).
+  const makePortal = (a, radius, facing, glowMat, patchMat, w, h, lag) => {
     const g = new THREE.Group();
     const [x, z] = at(a, radius);
     g.position.set(x, 0, z);
     g.rotation.y = a + (facing < 0 ? Math.PI : 0);
-    addBox(g, 0.36, 5.0, 0.55, mats.gold, -1.34, 2.5, 0);
-    addBox(g, 0.36, 5.0, 0.55, mats.gold, 1.34, 2.5, 0);
-    addBox(g, 3.04, 0.46, 0.6, mats.woodSolid, 0, 5.0, 0);
-    addBox(g, 2.6, 0.08, 0.66, mats.gold, 0, 0.06, 0);
-    addBox(g, 2.62, HH - 5.2, 0.4, patchMat, 0, 5.2 + (HH - 5.2) / 2, -0.05);
-    const dark = new THREE.Mesh(new THREE.PlaneGeometry(2.34, 4.6), mats.black);
-    dark.position.set(0, 2.38, 0.03); g.add(dark);
-    const glow = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 4.56), glowMat);
-    glow.position.set(0, 2.38, 0.07); glow.visible = false; g.add(glow);
+    addBox(g, 0.55, h + 0.5, 0.9, mats.woodSolid, -(w / 2 + 0.28), (h + 0.5) / 2, 0);
+    addBox(g, 0.55, h + 0.5, 0.9, mats.woodSolid, w / 2 + 0.28, (h + 0.5) / 2, 0);
+    addBox(g, w + 1.1, 0.55, 0.95, mats.gold, 0, h + 0.27, 0);
+    addBox(g, w + 0.2, 0.1, 1.0, mats.gold, 0, 0.05, 0);
+    const patchH = Math.max(0.1, HH - (h + 0.55));
+    addBox(g, w + 1.1, patchH, 0.4, patchMat, 0, h + 0.55 + patchH / 2, -0.05);
+    // Closed shutter (dark); it hides when the bay opens onto the pocket room.
+    const dark = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mats.black);
+    dark.position.set(0, h / 2 + 0.05, 0.04); g.add(dark);
+    // Neon frame around the opening: it glows when open but never covers the view.
+    const glow = new THREE.Group();
+    addBox(glow, w + 0.26, 0.18, 0.14, glowMat, 0, h + 0.06, 0.12);
+    addBox(glow, w + 0.26, 0.18, 0.14, glowMat, 0, 0.12, 0.12);
+    addBox(glow, 0.18, h + 0.2, 0.14, glowMat, -(w / 2 + 0.04), h / 2 + 0.06, 0.12);
+    addBox(glow, 0.18, h + 0.2, 0.14, glowMat, w / 2 + 0.04, h / 2 + 0.06, 0.12);
+    glow.visible = false; g.add(glow);
     hotel.add(g);
-    return { group: g, dark, glow, a };
+    return { group: g, dark, glow, a, lag };
   };
-  const portalsOut = portalOutAngles.map((a) => makePortal(a, Rout, -1, mats.glowOffice, mats.patch));
-  const portalsIn = portalInAngles.map((a) => makePortal(a, Rin, 1, mats.glowMart, mats.patch));
+  const outLag = [0, 0.62, 0.25, 0, 0.72, 0.38, 0.72, 0.12];
+  const inLag = [0.3, 0, 0.62, 0.14];
+  const portalsOut = portalOutAngles.map((a, k) => makePortal(a, Rout, -1, mats.glowOffice, mats.patch, OUT_W, OUT_H, outLag[k]));
+  const portalsIn = portalInAngles.map((a, k) => makePortal(a, Rin, 1, mats.glowMart, mats.patch, IN_W, IN_H, inLag[k]));
 
   // ---- Office pocket ring (outer, hidden behind the outer wall at rest) -------------------------
   const office = new THREE.Group();
@@ -370,7 +382,7 @@ export function buildFraudTheme(ctx) {
     root.add(g);
     props.push({ kind: 'vending', group: g, a, yaw: a + Math.PI, anchorR: Rout - 0.78, restR: Rout + 2.2 });
   }
-  for (const a of [1.15, 4.2]) {
+  for (const a of [1.06, 4.2]) {
     const g = new THREE.Group();
     const shel = new THREE.Mesh(geos.shelfGondola, mats.products); shel.position.y = 1.06; g.add(shel);
     addBox(g, 3.5, 0.12, 1.08, mats.woodSolid, 0, 2.18, 0);

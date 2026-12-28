@@ -94,23 +94,25 @@ export class FraudController {
     const { T, m, beatPulse } = c;
     T.hotelSpeed = 0.022 + 0.02 * smoothstep(8, 24, m);
     T.ripple = 0.1 + 0.3 * smoothstep(8, 22, m) + (this.broken ? 0.1 : 0);
-    T.warm = 0.95 + beatPulse * 0.12; T.cold = 0.1;
+    T.warm = 0.95 + beatPulse * 0.12; T.cold = 0.2;
     T.sway = 1 + beatPulse * 1.1;
-    T.portalOut = this.broken ? 0.2 : 0; T.portalIn = 0;
+    // Two outer bays stay open so the office pocket room is visible from the first second.
+    T.portalOut = 0.22; T.portalIn = 0;
   }
 
   _development(c) {
     const { T, m, beatPulse, phaseT } = c;
     const run = m >= 36; // the 13/8 and 15/8 run in FRACTURE (bars 37-44, 1:24.33-1:42.67)
     T.hotelSpeed = 0.04 + 0.1 * smoothstep(24, 44, m);
-    T.portalOut = 0.3 + 0.7 * smoothstep(28, 32, m);
-    T.portalIn = run ? 1 : 0;
+    T.portalOut = 0.3 + 0.7 * smoothstep(24, 32, m);
+    T.portalIn = run ? 0.4 + 0.6 * smoothstep(36, 41, m) : 0;
     T.cold = 0.3 + 0.35 * smoothstep(24, 34, m) + (run ? 0.15 * beatPulse : 0);
     T.warm = 1.0 + (run ? 0.15 * Math.sin(phaseT * 0.9) : 0);
     T.ripple = 0.3 + 0.25 * smoothstep(24, 40, m) + (run ? 0.25 : 0);
     T.sway = 1.3 + beatPulse * 1.8 + (run ? 0.8 : 0);
-    T.officeScale = 1 - 0.02 * smoothstep(30, 44, m);
-    T.martScale = 1 + 0.02 * smoothstep(34, 44, m);
+    // The rooms creep into the corridor: office from the outer wall, supermarket from the inner wall.
+    T.officeScale = 1 - 0.08 * smoothstep(24, 44, m);
+    T.martScale = 1 + 0.08 * smoothstep(30, 44, m);
     const vOn = m >= 28;
     if (vOn && !this.vendOn) { this.vendOn = true; this.vendKick = 1; }
     if (run && !this.shelfOn) { this.shelfOn = true; this.shelfKick = 1; }
@@ -122,10 +124,10 @@ export class FraudController {
     const sag = smoothstep(0, 4, phaseT);
     T.hotelSpeed = 0.008; T.sway = 0.7 + beatPulse * 1.2;
     T.sag = sag; T.ripple = 0.2 + 0.25 * sag;
-    T.officeScale = 1 - 0.05 * prog; T.martScale = 1 + 0.05 * prog;
+    T.officeScale = 0.92 - 0.07 * prog; T.martScale = 1.08 + 0.08 * prog;
     T.officeLift = -0.5 * prog; T.martTilt = 0.07 * prog;
     T.freezerOpen = smoothstep(1.5, 10, phaseT);
-    T.portalOut = 0.8; T.portalIn = 0.8;
+    T.portalOut = 1; T.portalIn = 1;
     T.warm = 0.55 - 0.12 * prog + 0.1 * beatPulse; T.cold = 0.4 + 0.15 * beatPulse;
     T.vending = 1; T.shelf = 1;
     if (event && this.rnd() < 0.55) this._spawnDebris('tile');
@@ -198,7 +200,7 @@ export class FraudController {
     T.officeLift = 0.2 + 0.3 * (1 - locking);
     T.martTilt = 0.05 * (1 - locking) * Math.sin(phaseT * 1.4);
     T.warm = (locking ? 1.0 : 0.7) + beatPulse * 0.2; T.cold = (locking ? 0.25 : 0.55) + beatPulse * 0.2;
-    T.portalOut = 0.9; T.portalIn = 0.9;
+    T.portalOut = 1; T.portalIn = 1;
     T.ripple = 0.6 - 0.3 * locking; T.sway = 1.8 + beatPulse * 2.6;
     T.tumble = 0.35; T.freezerOpen = 0.4; T.vending = 1; T.shelf = 1;
     if (barEnd) this.slam[Math.floor(local) % 3] = 1;
@@ -239,7 +241,7 @@ export class FraudController {
     Object.assign(this.cur, {
       hotelAng: 0, officeAng: 0, martAng: 0, hotelSpeed: 0.022, officeSpeed: 0, martSpeed: 0,
       officeScale: 1, martScale: 1, officeFlip: 0, officeLift: 0, martTilt: 0, martLift: 0,
-      warm: 0.95, cold: 0.1, portalOut: 0.2, portalIn: 0, sag: 0, ripple: 0.22, sway: 1,
+      warm: 0.95, cold: 0.2, portalOut: 0.22, portalIn: 0, sag: 0, ripple: 0.22, sway: 1,
       tumble: 0, inward: 0, freezerOpen: 0, vending: 0, shelf: 0
     });
     this.broken = true; this.codaShatter = false;
@@ -261,8 +263,8 @@ export class FraudController {
   _idleTargets(t) {
     return {
       hotelSpeed: 0.022, officeScale: 1, martScale: 1, officeSpeed: 0, martSpeed: 0, officeFlip: 0,
-      officeLift: 0, martTilt: 0, martLift: 0, warm: 0.95, cold: 0.1,
-      portalOut: this.broken ? 0.2 : 0, portalIn: 0, sag: 0, ripple: 0.14 + (this.broken ? 0.1 : 0) + 0.03 * Math.sin(t * 0.8),
+      officeLift: 0, martTilt: 0, martLift: 0, warm: 0.95, cold: 0.2,
+      portalOut: 0.22, portalIn: 0, sag: 0, ripple: 0.14 + (this.broken ? 0.1 : 0) + 0.03 * Math.sin(t * 0.8),
       sway: 1 + 0.15 * Math.sin(t * 0.9), tumble: 0, freezerOpen: 0, vending: 0, shelf: 0, inward: 0
     };
   }
@@ -306,7 +308,7 @@ export class FraudController {
     for (let i = 0; i < o.chandeliers.length; i++) {
       const c = o.chandeliers[i];
       this.chKick[i] *= Math.exp(-1.9 * dt);
-      const amp = cur.sway * c.ecc * 0.055 + this.chKick[i] * c.ecc * 0.5;
+      const amp = cur.sway * c.ecc * 0.085 + this.chKick[i] * c.ecc * 0.5;
       c.pivot.rotation.x = Math.sin(t * c.f1 + c.ph) * amp + Math.sin(t * 6.9 + c.ph) * amp * 0.2 * this.pulse;
       c.pivot.rotation.z = Math.cos(t * c.f2 + c.ph * 1.9) * amp * 0.85 + (c.dim ? 0.24 : 0);
       c.body.position.y = c.dim ? -1.0 : 0;
@@ -329,13 +331,19 @@ export class FraudController {
       }
       attr.needsUpdate = true;
     }
-    // Portals.
+    // Portals: every bay has its own lag, so the doors open one after another.
     const showPortals = !hidden;
-    for (const p of o.portalsOut) { p.dark.visible = (cur.portalOut <= 0.55) && showPortals; p.glow.visible = cur.portalOut > 0.03 && showPortals; }
-    for (const p of o.portalsIn) { p.dark.visible = (cur.portalIn <= 0.55) && showPortals; p.glow.visible = cur.portalIn > 0.03 && showPortals; }
-    const fl = 0.05 + 0.1 * beatPulse + 0.24 * this.crash + 0.05 * Math.sin(t * 41) * Math.sin(t * 17);
-    o.mats.glowOffice.opacity = clamp(cur.portalOut * fl, 0, 0.6);
-    o.mats.glowMart.opacity = clamp(cur.portalIn * fl * 1.2, 0, 0.6);
+    for (const p of o.portalsOut) {
+      const open = clamp((cur.portalOut - p.lag) / (1 - p.lag), 0, 1);
+      p.dark.visible = open < 0.12 && showPortals; p.glow.visible = open > 0.02 && showPortals;
+    }
+    for (const p of o.portalsIn) {
+      const open = clamp((cur.portalIn - p.lag) / (1 - p.lag), 0, 1);
+      p.dark.visible = open < 0.12 && showPortals; p.glow.visible = open > 0.02 && showPortals;
+    }
+    const fl = 0.42 + 0.3 * beatPulse + 0.5 * this.crash + 0.12 * Math.sin(t * 41) * Math.sin(t * 17);
+    o.mats.glowOffice.opacity = clamp((0.2 + 0.8 * cur.portalOut) * fl, 0, 0.9);
+    o.mats.glowMart.opacity = clamp((0.2 + 0.8 * cur.portalIn) * fl, 0, 0.9);
 
     // Lighting: warm decaying hotel light against cold fluorescent light.
     const flick = 0.82 + 0.18 * Math.sin(t * 41) * Math.sin(t * 17.3);
@@ -348,7 +356,7 @@ export class FraudController {
     E.keyLight.intensity = 0.55 + 0.6 * warm + 0.35 * cold;
     E.fog.color.setRGB(lerp(0.085, 0.055, mix), lerp(0.045, 0.075, mix), lerp(0.04, 0.1, mix));
     const coldL = clamp(cold, 0, 1.3);
-    o.officeLight.intensity = 1.6 * coldL * flick + 0.5 * this.crash;
+    o.officeLight.intensity = 1.9 * coldL * flick + 0.5 * this.crash;
     o.mats.warm.color.setRGB(1.0, 0.76, 0.46).multiplyScalar(0.35 + 0.75 * clamp(warm, 0, 1.3));
     o.mats.panel.color.setRGB(0.86, 0.94, 1.0).multiplyScalar(0.3 + 0.8 * coldL * flick);
     o.mats.martFluoro.color.setRGB(0.9, 0.97, 1.0).multiplyScalar(0.35 + 0.8 * coldL * flick);

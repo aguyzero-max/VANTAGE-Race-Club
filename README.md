@@ -120,10 +120,15 @@ and 2 vending machines.
 - **Supermarket pocket ring** (behind the inner wall): cream diamond-tile floor, yellow tile
 wall, hanging fluorescent tubes, grocery shelf gondolas, 12 static freezers plus 6 animated
 freezers whose glass doors swing open, 2 checkout lanes, mannequins and empty carts.
-- **Portals**: 8 ornate door frames in the outer wall (to the office ring) and 4 in the inner
-wall (to the supermarket ring). At rest each pocket ring sits outside the hotel, so a doorway
-opens onto a room much larger than the door. Each frame holds a dark plane while closed and
-an additive glow that brightens with the beat once it opens.
+- **Portals**: 8 wide portal bays (7 m × 8 m) in the outer wall (to the office ring) and 4
+(9 m × 8.2 m) in the inner wall (to the supermarket ring). Each bay has a heavy wooden frame,
+a gold lintel, a dark shutter while closed, and a neon frame that glows once it opens. The
+opening itself is never covered, so the pocket room is visible while driving past. The bays
+open one after another: two outer bays are already open during the opening phase, the rest
+open through FIRST DEVELOPMENT, and the supermarket bays open on the 13/8 run. At rest each
+pocket ring sits outside the hotel, and through FIRST DEVELOPMENT and SLOW COLLAPSE the rings
+creep into the corridor (office ring down to 0.85, supermarket ring up to 1.16) so the
+corridor becomes part hotel, part office, part supermarket before VIOLENT REASSEMBLY.
 - **Loose objects and debris**: 6 mannequins, 8 office chairs and 4 carts orbit, fall and
 tumble through the corridor in PEAK CHAOS and the coda. A 30-piece debris pool (ceiling
 tiles, product boxes, carpet pieces) drops near the player on beats and accents.
@@ -143,9 +148,9 @@ Timed structural breakdown (0-based measures = bar − 1; times are the real pos
 
 | Phase | Bars | Measures | Time | Tempo | Hard trigger and environment |
 |---|---|---|---|---|---|
-| OPENING CHARADE | 1–24 | 0–23 | 0:00.00–0:53.33 | 180 | IGNITION 0:00, ORBIT 0:20, RETURN 0:33.33. Hotel ring only, turning slowly. Chandeliers sway unevenly with extra swing on the last pulse of every bar (the 15-pulse in 15/8). Carpet ripple grows. Some doors open into darkness. |
-| FIRST DEVELOPMENT | 25–45 | 24–44 | 0:53.33–1:42.67 | 180 | FRACTURE 0:53.33. Office portals flicker open with cold fluorescent light; inner portals to the supermarket open at 1:24.33. Vending machines slide in at 1:07.33; grocery shelves slide in at 1:24.33. The 13/8–15/8 run (bars 37–44, 1:24.33–1:42.67) drives bigger chandelier swings, portal pulses and long carpet ripples. |
-| SLOW COLLAPSE | 45–65 | 44–64 | 1:42.67–2:25.01 | 113 | DESCENT. Rotation nearly stops. Carpet sags and sways; office ceiling tiles and product boxes drop; freezers tilt and swing open; warm light dims while cold light mixes in. |
+| OPENING CHARADE | 1–24 | 0–23 | 0:00.00–0:53.33 | 180 | IGNITION 0:00, ORBIT 0:20, RETURN 0:33.33. Hotel corridor turning slowly, with two outer bays already open onto the cold-lit office ring. Chandeliers sway unevenly with extra swing on the last pulse of every bar (the 15-pulse in 15/8). Carpet ripple grows. Some doors open into darkness. |
+| FIRST DEVELOPMENT | 25–45 | 24–44 | 0:53.33–1:42.67 | 180 | FRACTURE 0:53.33. The other office bays open one by one (all 8 by 1:17.00) with cold fluorescent light while the office ring creeps into the outer half of the corridor; inner supermarket bays open on the 13/8 run at 1:24.33 and the supermarket ring creeps in from the inner wall. Vending machines slide in at 1:07.33; grocery shelves slide in at 1:24.33. The 13/8–15/8 run (bars 37–44, 1:24.33–1:42.67) drives bigger chandelier swings, neon portal frames and long carpet ripples. |
+| SLOW COLLAPSE | 45–65 | 44–64 | 1:42.67–2:25.01 | 113 | DESCENT. Rotation nearly stops. Carpet sags and sways; office ceiling tiles and product boxes drop; freezers tilt and swing open; both rooms keep pushing in (office ring 0.85, supermarket ring 1.16) so office floor and ceiling and supermarket shelves cut across the corridor; warm light dims while cold light mixes in. |
 | VIOLENT REASSEMBLY | 66–89 | 65–88 | 2:25.01–3:00.55 | 225 | OVERDRIVE. Everything snaps back: office and supermarket rings scale into the corridor and spin in opposite directions; cubicle clusters slam in on bar-end accents; light strobes warm/cold every quarter-note beat; debris flies. |
 | PEAK CHAOS / LAYER FRACTURE | 90–154 | 89–153 | 3:00.55–5:25.56 | 180, 113 in ECLIPSE | REPRISE 3:00.55, REFRACTURE 3:33.88, ECLIPSE 4:43.21. All three environments overlap. One dominates for 4 measures (and at each section marker) by lighting and ring scale before another crashes in. Rooms slide and lift. In ECLIPSE the office ring flips upside down (its ceiling becomes the floor) and motion slows. Mannequins, chairs and carts tumble. |
 | RETURN & RECAPITULATION | 155–177 | 154–176 | 5:25.56–5:59.43 | 225 | SHATTER. Every 4 measures the hotel ring tries to lock back into the opening shape and fails: the rings are thrown apart again with debris and a light crash. The office ring stays flipped. |
@@ -156,13 +161,13 @@ wave 1:24.33–1:42.67, jolt/red 1:42.67, pump 2:25.01–3:00.55):
 
 | Time | Bar / measure | Event |
 |---|---|---|
-| 0:00.00 | 1 / 0 | Hotel corridor starts; slow turn, chandelier sway, ripple begins |
+| 0:00.00 | 1 / 0 | Hotel corridor starts with two outer bays open onto the office; slow turn, chandelier sway, ripple begins |
 | 0:20.00 | 9 / 8 | ORBIT: ripple grows, chandeliers swing wider |
 | 0:33.33 | 17 / 16 | RETURN: opening loop repeats |
-| 0:53.33 | 25 / 24 | FRACTURE: hotel splits; first office portals flicker open |
+| 0:53.33 | 25 / 24 | FRACTURE: the other office bays start opening one by one; office ring starts creeping into the corridor |
 | 1:07.33 | 29 / 28 | Vending machines slide in and lock |
-| 1:17.00 | 33 / 32 | All office portals open |
-| 1:24.33 | 37 / 36 | 13/8 run: supermarket portals open, grocery shelves slide in, chandelier waves and carpet ripples |
+| 1:17.00 | 33 / 32 | All 8 office bays open |
+| 1:24.33 | 37 / 36 | 13/8 run: supermarket bays open, grocery shelves slide in, supermarket ring creeps in, chandelier waves and carpet ripples |
 | 1:40.17 | 44 / 43 | 15/8 bar ends the build |
 | 1:42.67 | 45 / 44 | Collapse hit (same measure as the Metropolis jolt/red cue): rotation slows, carpet sags |
 | 1:43.33 | 46 / 45 | DESCENT 113 BPM: ceiling tiles drop, freezers tilt open |
