@@ -294,6 +294,22 @@ focused row. Controls replaced the keyboard rows with a Touch Steering choice an
 KEYBOARD ONLY note. With `?touch=0` the desktop rows stayed unchanged (buttons, ‹ › hints,
 keyboard remap rows). Not checked on a real phone or in portrait-only browsers.
 
+Engine loops were checked by measurement, not by ear. Each loop was cut from a steady
+section of its source recording (stable loudness and spectral centroid), normalised to the
+same RMS, and checked after OGG encoding for a clean wrap: the jump from the last sample to
+the first is at most about 2.3× the typical sample-to-sample step inside the loop. A
+headless test of AudioManager (stubbed Web Audio) confirmed the idle / mid / redline
+behaviour: low loop full and high loop silent at idle, equal-power 0.707 / 0.707 crossfade
+at mid RPM, high loop full at redline, playback rate and level rising with RPM, the
+oscillators reduced to a sub layer, a single remaining layer still audible, EV with no
+recorded layers, and stopEngine fading the loops out. On the live build in the preview
+browser all 12 loops decoded at boot (43 preload entries, only the known missing Music
+Rally track failed), a Time Attack race in the selected inline-4 car ran at idle values in
+the countdown, crossfaded low → high as RPM passed the middle of the range, dropped back to
+the low loop after a gear shift, and released the loops on quitting the race. Nobody has
+listened to the loops here: check by ear that the engine character suits each car and that
+the idle level is comfortable.
+
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the
 preview browser stretches timers, so rolls were observed in a few large steps instead of a
