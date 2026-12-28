@@ -39,6 +39,12 @@ const SETTINGS_TABS = [
   { id: 'controls', label: 'CONTROLS' }
 ];
 
+// Touch steering controls: the player can switch between the centred slider (default), the
+// original ◀ ▶ buttons, and a draggable steering wheel. The choice is kept between sessions.
+const TOUCH_STEER_KEY = 'vantage-race-club.touchSteer.v1';
+const TOUCH_STEER_MODES = ['slider', 'buttons', 'wheel'];
+const TOUCH_WHEEL_MAX_RAD = (110 * Math.PI) / 180; // wheel rotation at full lock
+
 const miniCache = new Map();
 function getMiniPath(trackId) {
   if (miniCache.has(trackId)) return miniCache.get(trackId);
@@ -110,13 +116,20 @@ export class UIManager {
     this._lastConfirmAt = 0;
     this._sectionTimer = null;
     this._remapHandler = null;
+    // Touch steering: slider (default), buttons or wheel; one active drag for the slider / wheel.
+    this.touchSteerMode = this._loadTouchSteerMode();
+    this._touchSteerDrag = null;
+    this._lastTouchSteer = 0;
+    this._touchRoot = null;
 
     this.root = document.getElementById('ui');
     // On-screen touch controls: one entry per finger (pointerId) holding a [data-touch] button.
     this._touchPointers = new Map();
     this.root.addEventListener('pointerdown', (e) => this._onTouchDown(e), { passive: false });
+    window.addEventListener('pointermove', (e) => this._onTouchMove(e));
     window.addEventListener('pointerup', (e) => this._onTouchUp(e));
     window.addEventListener('pointercancel', (e) => this._onTouchUp(e));
+    window.addEventListener('blur', () => this._releaseTouchInputs());
     this.root.innerHTML = `
       <div id="topbar" class="topbar">
         <div class="brand-mini"><span class="brand-mark">V</span><span class="brand-text"><b>VANTAGE</b><small>RACE CLUB</small></span></div>
@@ -409,26 +422,173 @@ export class UIManager {
     }
   }
 
+  _loadTouchSteerMode() {
+    try {
+      const saved = localStorage.getItem(TOUCH_STEER_KEY);
+      if (TOUCH_STEER_MODES.includes(saved)) return saved;
+    } catch { /* storage unavailable */ }
+    return 'slider';
+  }
+
+  /** Switch the touch steering control: 'slider' | 'buttons' | 'wheel'. */
+  setTouchSteerMode(mode) {
+    if (!TOUCH_STEER_MODES.includes(mode)) mode = 'slider';
+    this.touchSteerMode = mode;
+    try { localStorage.setItem(TOUCH_STEER_KEY, mode); } catch { /* ignore */ }
+    this._releaseTouchInputs();
+    this._applyTouchSteerMode();
+  }
+
+  cycleTouchSteerMode() {
+    const i = TOUCH_STEER_MODES.indexOf(this.touchSteerMode);
+    this.setTouchSteerMode(TOUCH_STEER_MODES[(i + 1) % TOUCH_STEER_MODES.length]);
+  }
+
+  _applyTouchSteerMode() {
+    if (this._touchRoot) this._touchRoot.dataset.steerMode = this.touchSteerMode;
+    const label = document.getElementById('tc-mode-label');
+    if (label) label.textContent = this.touchSteerMode.toUpperCase();
+  }
+
+  _applyTouchSteerVisual(steer) {
+    const root = this._touchRoot;
+    if (!root) return;
+    root.style.setProperty('--s', steer.toFixed(3));
+    root.style.setProperty('--sl', Math.max(0, -steer).toFixed(3));
+    root.style.setProperty('--sr', Math.max(0, steer).toFixed(3));
+  }
+
+  /** Send analog touch steering (-1 left .. +1 right) to the input manager and move the widget. */
+  _setTouchSteer(value) {
+    const v = Math.max(-1, Math.min(1, Number(value) || 0));
+    this._lastTouchSteer = v;
+    this.game.input.setTouchSteer?.(v);
+    this._applyTouchSteerVisual(v);
+  }
+
+  /** Release every held touch button / steering drag (mode switch, pause, window blur). */
+  _releaseTouchInputs() {
+    for (const [id, rec] of Array.from(this._touchPointers)) {
+      this._touchPointers.delete(id);
+      rec.el.classList.remove('held');
+      if (rec.action !== 'pause' && rec.action !== 'left' && rec.action !== 'right') {
+        this.game.input.setTouch?.(rec.action, false);
+      }
+    }
+    this._endTouchSteer();
+  }
+
   _onTouchDown(e) {
     const el = e.target?.closest?.('[data-touch]');
-    if (!el) return;
-    e.preventDefault();
-    document.documentElement.classList.add('touch-ui');
-    const action = el.dataset.touch;
-    if (this._touchPointers.has(e.pointerId)) this._onTouchUp(e);
-    this._touchPointers.set(e.pointerId, { action, el });
-    el.classList.add('held');
-    try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    if (action === 'pause') { this.game._requestPause(); return; }
-    this.game.input.setTouch?.(action, true);
+    if (el) {
+      e.preventDefault();
+      const action = el.dataset.touch;
+      if (this._touchPointers.has(e.pointerId)) this._onTouchUp(e);
+      if (action === 'steer-mode') {
+        this.cycleTouchSteerMode();
+        this.game.audio.sfx?.('tab');
+        return;
+      }
+      this._touchPointers.set(e.pointerId, { action, el });
+      el.classList.add('held');
+      try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      if (action === 'pause') { this.game._requestPause(); return; }
+      if (action === 'left' || action === 'right') {
+        // Button steering is digital full lock; clear any slider / wheel drag first.
+        if (this._touchSteerDrag) this._endTouchSteer();
+        this._setTouchSteer(action === 'right' ? 1 : -1);
+        return;
+      }
+      this.game.input.setTouch?.(action, true);
+      return;
+    }
+    // Steering slider / wheel: press on the track or wheel and slide.
+    const surface = e.target?.closest?.('[data-steer-surface]');
+    if (surface) {
+      e.preventDefault();
+      this._beginTouchSteer(e, surface);
+    }
+  }
+
+  _onTouchMove(e) {
+    const rec = this._touchSteerDrag;
+    if (!rec || e.pointerId !== rec.pointerId) return;
+    this._updateTouchSteer(e);
   }
 
   _onTouchUp(e) {
     const rec = this._touchPointers.get(e.pointerId);
-    if (!rec) return;
-    this._touchPointers.delete(e.pointerId);
-    rec.el.classList.remove('held');
-    if (rec.action !== 'pause') this.game.input.setTouch?.(rec.action, false);
+    if (rec) {
+      this._touchPointers.delete(e.pointerId);
+      rec.el.classList.remove('held');
+      if (rec.action !== 'pause' && rec.action !== 'left' && rec.action !== 'right') {
+        this.game.input.setTouch?.(rec.action, false);
+      }
+    }
+    this._endTouchSteer(e);
+  }
+
+  _beginTouchSteer(e, surface) {
+    const kind = surface.dataset.steerSurface;
+    // The slider panel is the touch target (bigger than the visible rail); steering is measured on the rail.
+    const face = kind === 'slider' ? (surface.querySelector('.tc-slider-rail') || surface) : surface;
+    const rect = face.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    this._endTouchSteer();
+    const rec = {
+      pointerId: e.pointerId,
+      kind,
+      surface: face,
+      cx: rect.left + rect.width / 2,
+      cy: rect.top + rect.height / 2,
+      half: Math.max(1, rect.width / 2),
+      prevAngle: 0,
+      angle: 0,
+      startSteer: this._lastTouchSteer || 0
+    };
+    rec.prevAngle = Math.atan2(e.clientY - rec.cy, e.clientX - rec.cx);
+    this._touchSteerDrag = rec;
+    face.classList.add('dragging');
+    try { surface.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    this._updateTouchSteer(e);
+  }
+
+  _updateTouchSteer(e) {
+    const rec = this._touchSteerDrag;
+    if (!rec || e.pointerId !== rec.pointerId) return;
+    if (rec.kind === 'wheel') {
+      // Dragging the wheel clockwise (top of the rim to the right) steers right. Angles add up
+      // from one move to the next, so the wheel keeps turning past half a turn without a jump.
+      const angle = Math.atan2(e.clientY - rec.cy, e.clientX - rec.cx);
+      const step = Math.atan2(Math.sin(angle - rec.prevAngle), Math.cos(angle - rec.prevAngle));
+      rec.angle += step;
+      rec.prevAngle = angle;
+      this._setTouchSteer(rec.startSteer + rec.angle / TOUCH_WHEEL_MAX_RAD);
+    } else {
+      // Slider: the centre of the rail is straight ahead; each side is half of full lock.
+      this._setTouchSteer((e.clientX - rec.cx) / rec.half);
+    }
+  }
+
+  /** End the active slider / wheel drag and fall back to the held ◀ ▶ buttons, or centre. */
+  _endTouchSteer(e) {
+    const rec = this._touchSteerDrag;
+    if (rec && e && e.pointerId !== undefined && e.pointerId !== rec.pointerId) return;
+    if (rec) {
+      rec.surface.classList.remove('dragging');
+      this._touchSteerDrag = null;
+    }
+    this._syncTouchSteerFromButtons();
+  }
+
+  /** Steering follows a held ◀ ▶ button, otherwise it returns to 0 when nothing is held. */
+  _syncTouchSteerFromButtons() {
+    if (this._touchSteerDrag) return;
+    const held = Array.from(this._touchPointers.values());
+    const right = held.some((r) => r.action === 'right');
+    const left = held.some((r) => r.action === 'left');
+    const next = right && !left ? 1 : left && !right ? -1 : 0;
+    if (next !== this._lastTouchSteer) this._setTouchSteer(next);
   }
 
   _onClick(e) {
@@ -584,6 +744,7 @@ export class UIManager {
   // ---------------------------------------------------------------------------------------
   showBoot() {
     this.hudActive = false;
+    this._touchRoot = null;
     this.screen = 'boot';
     this.hideModals();
     const save = this.save;
@@ -1698,12 +1859,46 @@ export class UIManager {
           <div class="speed-pedals"><span class="thr"><i id="hud-throttle"></i></span><span class="brk"><i id="hud-brake"></i></span></div>
         </div>
         <div class="hud-hint">W / RT THROTTLE &nbsp;•&nbsp; S / LT BRAKE &nbsp;•&nbsp; SPACE / A HANDBRAKE &nbsp;•&nbsp; R / Y RESET &nbsp;•&nbsp; ESC / START PAUSE</div>
-        <div class="touch-controls" id="touch-controls">
-          <div class="tc-steer">
-            <button class="tc-btn tc-left" data-touch="left" aria-label="Steer left">◀</button>
-            <button class="tc-btn tc-right" data-touch="right" aria-label="Steer right">▶</button>
+        <div class="touch-controls" id="touch-controls" data-steer-mode="slider">
+          <div class="tc-steer-zone">
+            <div class="tc-steer-bar">
+              <button class="tc-chip tc-mode" data-touch="steer-mode" aria-label="Change steering control"><span>STEER</span><b id="tc-mode-label">SLIDER</b><i aria-hidden="true">⇄</i></button>
+              <button class="tc-chip tc-reset" data-touch="reset" aria-label="Reset to track"><span aria-hidden="true">↺</span></button>
+            </div>
+            <div class="tc-steer-widget">
+              <div class="tc-slider" data-steer-panel="slider" data-steer-surface="slider">
+                <div class="tc-slider-rail" role="slider" aria-label="Steering slider, centred" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0">
+                  <span class="tc-slider-fill l" aria-hidden="true"></span>
+                  <span class="tc-slider-fill r" aria-hidden="true"></span>
+                  <span class="tc-slider-notch" aria-hidden="true"></span>
+                  <span class="tc-slider-knob" aria-hidden="true"><i></i></span>
+                </div>
+              </div>
+              <div class="tc-steer-buttons" data-steer-panel="buttons">
+                <button class="tc-btn tc-left" data-touch="left" aria-label="Steer left">◀</button>
+                <button class="tc-btn tc-right" data-touch="right" aria-label="Steer right">▶</button>
+              </div>
+              <div class="tc-wheel" data-steer-panel="wheel" data-steer-surface="wheel" role="slider" aria-label="Steering wheel, centred" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0">
+                <div class="tc-wheel-rot">
+                  <svg viewBox="0 0 120 120" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="tcwRim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f2fbff"/><stop offset="0.45" stop-color="#8fb4cf"/><stop offset="1" stop-color="#1a2a3a"/></linearGradient>
+                      <radialGradient id="tcwHub" cx="0.35" cy="0.28" r="0.85"><stop offset="0" stop-color="#2f465e"/><stop offset="1" stop-color="#070c13"/></radialGradient>
+                    </defs>
+                    <circle cx="60" cy="60" r="49" fill="none" stroke="rgba(3,6,10,0.72)" stroke-width="18"/>
+                    <circle cx="60" cy="60" r="49" fill="none" stroke="url(#tcwRim)" stroke-width="13"/>
+                    <circle cx="60" cy="60" r="55" fill="none" stroke="rgba(69,232,255,0.35)" stroke-width="1.4"/>
+                    <rect x="19" y="55.5" width="26" height="9" rx="4.5" fill="url(#tcwRim)"/>
+                    <rect x="75" y="55.5" width="26" height="9" rx="4.5" fill="url(#tcwRim)"/>
+                    <rect x="55.5" y="75" width="9" height="26" rx="4.5" fill="url(#tcwRim)"/>
+                    <circle cx="60" cy="60" r="17" fill="url(#tcwHub)" stroke="rgba(69,232,255,0.55)" stroke-width="2"/>
+                    <path d="M52.5 55.5 L60 66 L67.5 55.5" fill="none" stroke="#45e8ff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <rect x="57.4" y="2" width="5.2" height="15" rx="2.6" fill="#45e8ff"/>
+                  </svg>
+                </div>
+              </div>
+            </div>
           </div>
-          <button class="tc-btn tc-reset" data-touch="reset" aria-label="Reset to track">↺</button>
           <div class="tc-pedals">
             <button class="tc-btn tc-hbrake" data-touch="handbrake" aria-label="Handbrake">DRIFT</button>
             <button class="tc-btn tc-brake" data-touch="brake" aria-label="Brake">BRAKE</button>
@@ -1733,6 +1928,13 @@ export class UIManager {
     this._mapInfo = { minX, maxX, minZ, maxZ, w: 240, h: 150, pad: 16 };
     this.screenRoot.innerHTML = '';
     this.hudRoot.innerHTML = this._hudMarkup(info);
+    // Touch steering widget: restore the saved mode and centre the slider / wheel.
+    this._touchSteerDrag = null;
+    this._lastTouchSteer = 0;
+    this._touchRoot = document.getElementById('touch-controls');
+    this._applyTouchSteerMode();
+    this._applyTouchSteerVisual(0);
+    this.game.input.setTouchSteer?.(0);
     this.hudEl = {};
     for (const id of ['hud-inner', 'hud-time', 'hud-delta', 'hud-obj-label', 'hud-obj-main', 'hud-obj-sub', 'hud-map', 'hud-map-progress', 'hud-laptimes', 'hud-toasts', 'hud-rally', 'hud-rally-mode', 'hud-rally-section', 'hud-rally-measure', 'hud-rally-beats', 'hud-rally-fill', 'hud-rally-score', 'hud-rally-left', 'hud-rally-warning', 'hud-drift', 'hud-drift-score', 'hud-drift-fill', 'hud-drift-sub', 'hud-countdown', 'hud-wrongway', 'hud-section', 'hud-speed', 'hud-speed-fill', 'hud-gear', 'hud-top', 'hud-bestlap', 'hud-throttle', 'hud-brake']) {
       this.hudEl[id] = document.getElementById(id);
@@ -2142,6 +2344,8 @@ export class UIManager {
     this.pauseOpen = false;
     this._hudBeforePause = false;
     this.screen = 'race';
+    this._touchSteerDrag = null;
+    this._touchRoot = null;
     this.screenRoot.innerHTML = '';
     this.hudRoot.innerHTML = '';
     this.modalRoot.innerHTML = this._resultMarkup(summary);

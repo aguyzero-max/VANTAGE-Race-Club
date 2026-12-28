@@ -34,14 +34,30 @@ In the garage, Q / E (or triggers) rotate the showroom camera. Keyboard bindings
 and steering curve are editable in Settings → Controls. The controller layout is fixed to the
 standard gamepad map.
 
-**Touch (first pass, for phones and tablets):** touch devices get on-screen race buttons —
-◀ ▶ steer at the bottom left, GAS / BRAKE / DRIFT at the bottom right, a reset button above
-the steering pad, and a pause button at the top centre. Every finger is tracked on its own,
-so you can steer and hold throttle at the same time. Menus, cards, settings rows and modals
-are tapped directly (settings rows step to the next value). The boot button reads
+**Touch (phones and tablets):** the on-screen controls show only when the device tag (user
+agent) names a touch device (Android, iPhone, iPad, iPod, Mobile, Tablet and similar). A
+desktop or laptop browser keeps the keyboard and controller hints. Add `?touch=1` to the URL
+to force the touch UI on a desktop for testing, or `?touch=0` to hide it on a phone.
+
+In a race, steering is at the bottom left and the pedals are at the bottom right:
+
+- **Steering slider (default):** a horizontal track with the knob in the middle. Touch the
+track and slide side to side; the offset from the middle sets the steering angle, so small
+moves give small corrections. Let go and the knob springs back to the middle.
+- **Buttons:** the original ◀ ▶ buttons (full lock left or right).
+- **Steering wheel:** a round wheel; drag the rim clockwise or anticlockwise and it turns
+  with your finger (up to 110° each way). Let go and it springs back to the middle.
+
+Tap the **STEER** chip above the steering control to switch between slider, buttons and
+wheel. The choice is saved and comes back next time.
+
+A reset button (↺) sits beside the chip. On the right, DRIFT and BRAKE are stacked beside
+a tall GAS pedal. A pause button sits at the top centre. Every finger is tracked on its
+own, so you can steer and hold throttle at the same time. Menus, cards, settings rows and
+modals are tapped directly (settings rows step to the next value). The boot button reads
 TAP TO ENTER, the race HUD moves clear of the thumbs, and the music result buttons stay
-pinned at the bottom of the result sheet. Add `?touch=1` to the URL to show the touch UI in
-a desktop browser. Landscape is the intended play orientation; portrait works too.
+pinned at the bottom of the result sheet. Landscape is the intended play orientation;
+portrait works too.
 
 ## Main features
 
@@ -154,6 +170,12 @@ full Music Rally run reached the result screen with the pinned action buttons (R
 restarted the race). Box checks at those sizes showed no overlap between touch buttons and
 HUD panels and no off-screen buttons. Not checked on a real phone, not with real
 multi-finger touch input, and not with Safari or iOS safe areas.
+
+Touch controls were finalized (slider / buttons / wheel steering, user-agent-only touch
+detection, steering direction fixed for every input). Checked with a headless physics and
+camera projection test: pressing right (keyboard, controller stick or touch) now turns the
+car to screen right. The slider, wheel drag, mode chip and layout sizes were not tried in a
+browser after this change; check them on a real phone.
 
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the

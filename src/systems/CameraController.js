@@ -102,7 +102,8 @@ export class CameraController {
 
     this.camera.position.set(this.pos.x + rx * sx, this.pos.y + sy, this.pos.z + rz * sx);
     this.camera.lookAt(this.look.x, this.look.y, this.look.z);
-    const targetRoll = -(car.steer || 0) * 0.022 * (info.drifting ? 1.45 : 0.4) + clamp(lat * 0.0032, -0.032, 0.032);
+    // Physics steer is positive for a left turn, so the camera banks into the corner.
+    const targetRoll = (car.steer || 0) * 0.022 * (info.drifting ? 1.45 : 0.4) + clamp(lat * 0.0032, -0.032, 0.032);
     this.roll = damp(this.roll, targetRoll, 4.5, dt);
     this.camera.rotateZ(this.roll);
     this.camera.fov = this.fov;

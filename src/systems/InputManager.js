@@ -15,6 +15,8 @@ export class InputManager {
     this.keys = new Set();
     // On-screen touch controls (race only): held state merged into getDrive().
     this.touchCtl = { left: false, right: false, throttle: false, brake: false, handbrake: false, reset: false };
+    // Analog touch steering from the steering slider or wheel: -1 full left .. +1 full right, 0 = centred.
+    this.touchSteer = 0;
     this.events = [];
     this.phase = 'menu'; // 'menu' | 'pause' | 'race'
     this.connected = false;
@@ -99,8 +101,17 @@ export class InputManager {
     this.touchCtl[action] = !!pressed;
   }
 
+  /** Set analog touch steering from the steering slider or wheel. -1 left .. +1 right, 0 centred. */
+  setTouchSteer(value) {
+    const v = Number(value);
+    this.touchSteer = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+  }
+
+  getTouchSteer() { return this.touchSteer; }
+
   clearTouch() {
     for (const k of Object.keys(this.touchCtl)) this.touchCtl[k] = false;
+    this.touchSteer = 0;
   }
 
   /** Poll gamepads once per frame. Call before consuming menu events. */
@@ -226,7 +237,10 @@ export class InputManager {
     const deadzone = this.deadzone;
     const curve = this.steerCurve;
     const touch = this.touchCtl;
-    let steer = (this.keys.has(kb.right) || this.keys.has('ArrowRight') || touch.right ? 1 : 0) - (this.keys.has(kb.left) || this.keys.has('ArrowLeft') || touch.left ? 1 : 0);
+    // Steering request: +1 is screen right (a right turn). The analog touch slider / wheel is used
+    // when it is off centre; the ◀ ▶ buttons and keys are digital.
+    const digital = (this.keys.has(kb.right) || this.keys.has('ArrowRight') || touch.right ? 1 : 0) - (this.keys.has(kb.left) || this.keys.has('ArrowLeft') || touch.left ? 1 : 0);
+    let steer = this.touchSteer !== 0 ? this.touchSteer : Math.sign(digital);
     let throttle = (this.keys.has(kb.throttle) || this.keys.has('ArrowUp') || touch.throttle) ? 1 : 0;
     let brake = (this.keys.has(kb.brake) || this.keys.has('ArrowDown') || touch.brake) ? 1 : 0;
     let handbrake = this.keys.has(kb.handbrake) || touch.handbrake;
@@ -244,11 +258,11 @@ export class InputManager {
       handbrake = handbrake || this._padButton(pad, 0) > 0.5;
       reset = reset || this._padButton(pad, 3) > 0.5;
     }
-    // Keyboard steering is digital; apply the same curve for a comparable feel.
-    if (steer !== 0 && padSteer === 0) steer = Math.sign(steer);
     steer = Math.max(-1, Math.min(1, steer + padSteer));
     return {
-      throttle: Math.min(1, throttle), brake: Math.min(1, brake), steer,
+      throttle: Math.min(1, throttle), brake: Math.min(1, brake),
+      // Vehicle physics turns left for positive steer (positive yaw), so negate the request.
+      steer: -steer,
       handbrake, reset,
       usingPad: !!pad && (Math.abs(pad.axes[0] || 0) > deadzone || throttle > 0 || brake > 0)
     };

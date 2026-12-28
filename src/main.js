@@ -91,10 +91,13 @@ class Game {
   }
 
   boot() {
-    // Quick touch support: touch devices get on-screen race controls and tap wording.
-    // ?touch=1 forces the touch UI on a desktop browser for testing.
-    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    const touch = new URLSearchParams(location.search).has('touch') || coarse || (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
+    // Touch UI (on-screen race controls + tap wording) only when the device tag (user agent)
+    // says it is a touch screen device. ?touch=1 forces it on in a desktop browser for testing;
+    // ?touch=0 forces it off on a phone.
+    const params = new URLSearchParams(location.search);
+    const ua = navigator.userAgent || '';
+    const uaTouch = /Android|iPhone|iPod|iPad|Mobile|Tablet|Silk|Kindle|PlayBook|BB10|webOS|IEMobile|Opera Mini|HarmonyOS|Mobi/i.test(ua);
+    const touch = params.has('touch') ? params.get('touch') !== '0' : uaTouch;
     document.documentElement.classList.toggle('touch-ui', touch);
     const save = this.saveManager.data;
     const view = getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');

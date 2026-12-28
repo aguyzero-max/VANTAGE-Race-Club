@@ -866,7 +866,18 @@ html.touch-ui #ui .screen { pointer-events: auto; }
 html.touch-ui #ui .modal-layer, html.touch-ui #ui .modal { touch-action: pan-y; }
 /* Touch: keep the result buttons on screen; the rest of the result sheet scrolls behind them. */
 html.touch-ui .result-actions { position: sticky; bottom: 0; z-index: 2; margin-top: 4px; padding: 10px 0 6px; background: rgba(6, 11, 18, 0.94); }
-.touch-controls { display: none; position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.touch-controls {
+  --tc-gap: 6px;
+  --tc-steer-btn: 78px;
+  --tc-wheel: 112px;
+  --tc-slider-w: min(300px, 44vw);
+  --tc-gas-w: 86px;
+  --tc-brake-w: 62px;
+  --tc-brake-h: 54px;
+  --tc-hb-w: 50px;
+  --tc-hb-h: 40px;
+  display: none; position: absolute; inset: 0; z-index: 6; pointer-events: none; font-family: var(--heading);
+}
 html.touch-ui .touch-controls { display: block; }
 html.touch-ui .hud-hint, html.touch-ui .hud-left { display: none; }
 /* Keep the race HUD clear of the thumbs: timer left, objective right, pause top centre. */
@@ -876,49 +887,104 @@ html.touch-ui .hud-timer { grid-column: 1; justify-self: start; align-items: fle
 html.touch-ui .hud-timer b { font-size: clamp(26px, 7.2vw, 44px); }
 html.touch-ui .hud-objective { grid-column: 3; justify-self: end; }
 html.touch-ui .hud-objective b { font-size: clamp(26px, 7.2vw, 44px); }
-html.touch-ui .hud-speedo { right: max(10px, env(safe-area-inset-right)); bottom: 118px; }
-html.touch-ui .rally-panel, html.touch-ui .drift-panel { left: max(12px, env(safe-area-inset-left)); right: auto; top: auto; bottom: 152px; width: min(200px, 40vw); }
+html.touch-ui .hud-speedo { right: max(10px, env(safe-area-inset-right)); bottom: 134px; }
+html.touch-ui .rally-panel, html.touch-ui .drift-panel { left: max(12px, env(safe-area-inset-left)); right: auto; top: auto; bottom: 178px; width: min(200px, 40vw); }
 /* Music Rally on touch: one panel only (the drift panel would sit on top of the rally panel). */
 html.touch-ui .rally-panel ~ .drift-panel { display: none; }
-.tc-btn { pointer-events: auto; touch-action: none; display: flex; align-items: center; justify-content: center; font-family: var(--heading); font-weight: 700; letter-spacing: 0.06em; text-align: center; line-height: 1; color: #eef7ff; background: rgba(7, 13, 21, 0.5); border: 1.5px solid rgba(190, 222, 248, 0.42); backdrop-filter: blur(6px); -webkit-user-select: none; user-select: none; transition: background 0.06s, border-color 0.06s, transform 0.06s; }
-.tc-btn.held { background: rgba(69, 232, 255, 0.34); border-color: var(--cyan); transform: scale(0.95); }
-.tc-steer { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; gap: 10px; }
-.tc-btn.tc-left, .tc-btn.tc-right { width: 78px; height: 78px; border-radius: 20px; font-size: 30px; }
-.tc-btn.tc-reset { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: calc(max(14px, env(safe-area-inset-bottom)) + 88px); width: 46px; height: 46px; border-radius: 14px; font-size: 26px; }
-.tc-pedals { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; align-items: flex-end; gap: 8px; }
-.tc-btn.tc-hbrake { width: 56px; height: 56px; border-radius: 16px; font-size: 11px; letter-spacing: 0.08em; }
-.tc-btn.tc-brake { width: 68px; height: 68px; border-radius: 18px; font-size: 13px; }
-.tc-btn.tc-gas { width: 88px; height: 88px; border-radius: 24px; font-size: 19px; background: rgba(69, 232, 255, 0.2); border-color: rgba(69, 232, 255, 0.6); }
-.tc-btn.tc-pause { position: absolute; left: 50%; top: max(10px, env(safe-area-inset-top)); transform: translateX(-50%); width: 42px; height: 36px; border-radius: 10px; }
-.tc-btn.tc-pause::before { content: ''; width: 12px; height: 14px; border-left: 4px solid currentColor; border-right: 4px solid currentColor; }
+
+/* VANTAGE-style glass controls: dark panels, angled corners, accent from the race HUD. */
+.tc-btn { pointer-events: auto; touch-action: none; display: flex; align-items: center; justify-content: center; font-family: var(--heading); font-weight: 800; letter-spacing: 0.08em; text-align: center; line-height: 1; color: #eef7ff; background: linear-gradient(165deg, rgba(15, 22, 33, 0.8), rgba(6, 10, 16, 0.6)); border: 1px solid rgba(190, 222, 248, 0.3); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 22px rgba(0, 0, 0, 0.35); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55); -webkit-user-select: none; user-select: none; transition: background 0.07s, border-color 0.07s, transform 0.07s, filter 0.07s; }
+.tc-btn.held { transform: scale(0.95); filter: brightness(1.2); }
+
+/* Steering zone (bottom left): mode chip + reset above the active steering widget. */
+.tc-steer-zone { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: flex-start; gap: var(--tc-gap); }
+.tc-steer-bar { display: flex; align-items: center; gap: var(--tc-gap); }
+.tc-steer-widget { display: flex; align-items: flex-end; }
+.tc-steer-widget > * { display: none; }
+.touch-controls[data-steer-mode="slider"] .tc-slider { display: flex; }
+.touch-controls[data-steer-mode="buttons"] .tc-steer-buttons { display: flex; }
+.touch-controls[data-steer-mode="wheel"] .tc-wheel { display: block; }
+.tc-chip { pointer-events: auto; touch-action: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 10px; font-family: var(--heading); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #eef7ff; background: linear-gradient(160deg, rgba(13, 18, 27, 0.86), rgba(6, 9, 14, 0.66)); border: 1px solid rgba(180, 210, 240, 0.2); border-left: 3px solid var(--hud-accent, var(--cyan)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%); -webkit-user-select: none; user-select: none; transition: background 0.08s, transform 0.08s; }
+.tc-chip.held { background: linear-gradient(160deg, rgba(36, 140, 235, 0.5), rgba(10, 42, 82, 0.7)); transform: scale(0.96); }
+.tc-chip.tc-mode span { font-size: 9px; font-weight: 600; letter-spacing: 0.2em; color: #8fa9c0; line-height: 1; }
+.tc-chip.tc-mode b { font-size: 17px; font-weight: 800; letter-spacing: 0.08em; color: var(--hud-accent, var(--cyan)); line-height: 1; }
+.tc-chip.tc-mode i { font-style: normal; font-family: var(--body); font-size: 13px; color: #9fb6ca; line-height: 1; }
+.tc-chip.tc-reset { width: 34px; padding: 0; font-size: 21px; }
+
+/* Slider steering: the knob starts in the middle and slides side to side. */
+.tc-slider { width: var(--tc-slider-w); height: 64px; padding: 0 22px; align-items: center; pointer-events: auto; touch-action: none; cursor: grab; background: linear-gradient(160deg, rgba(8, 13, 22, 0.76), rgba(5, 9, 14, 0.46)); border: 1px solid rgba(180, 210, 240, 0.16); border-left: 3px solid var(--hud-accent, var(--cyan)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%); }
+.tc-slider-rail { position: relative; flex: 1; height: 56px; pointer-events: auto; touch-action: none; cursor: grab; }
+.tc-slider-rail::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 10px; margin-top: -5px; background: rgba(180, 210, 240, 0.13); border: 1px solid rgba(190, 220, 250, 0.18); clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px); }
+.tc-slider-fill { position: absolute; top: 50%; height: 6px; margin-top: -3px; width: 50%; pointer-events: none; }
+.tc-slider-fill.l { right: 50%; transform-origin: right center; transform: scaleX(var(--sl, 0)); background: linear-gradient(270deg, var(--hud-accent, var(--cyan)), rgba(69, 232, 255, 0.25)); }
+.tc-slider-fill.r { left: 50%; transform-origin: left center; transform: scaleX(var(--sr, 0)); background: linear-gradient(90deg, var(--hud-accent, var(--cyan)), rgba(69, 232, 255, 0.25)); }
+.tc-slider-notch { position: absolute; left: 50%; top: 50%; width: 3px; height: 24px; margin: -12px 0 0 -1.5px; background: rgba(238, 247, 255, 0.7); box-shadow: 0 0 8px rgba(69, 232, 255, 0.5); pointer-events: none; }
+.tc-slider-knob { position: absolute; top: 50%; left: calc(50% + var(--s, 0) * 50%); width: 44px; height: 44px; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; background: radial-gradient(circle at 35% 30%, #ffffff, #a9dcf5 52%, #1d6ea8 100%); border: 2px solid rgba(255, 255, 255, 0.8); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 0 16px rgba(69, 232, 255, 0.45); transition: left 0.16s var(--ease), box-shadow 0.12s; }
+.tc-slider-knob i { position: absolute; inset: 13px; border-radius: 50%; background: #08131f; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 0 0 2px var(--hud-accent, var(--cyan)); }
+.tc-slider-rail.dragging .tc-slider-knob { transition: none; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 0 24px rgba(69, 232, 255, 0.9); }
+.tc-slider-rail.dragging { cursor: grabbing; }
+
+/* Original ◀ ▶ button steering. */
+.tc-steer-buttons { gap: var(--tc-gap); }
+.tc-btn.tc-left, .tc-btn.tc-right { width: var(--tc-steer-btn); height: var(--tc-steer-btn); font-size: calc(var(--tc-steer-btn) * 0.4); background: linear-gradient(165deg, rgba(22, 34, 50, 0.88), rgba(7, 12, 19, 0.68)); border-color: rgba(190, 222, 248, 0.36); }
+.tc-btn.tc-left.held, .tc-btn.tc-right.held { background: linear-gradient(165deg, rgba(47, 150, 240, 0.88), rgba(16, 86, 170, 0.88)); border-color: var(--cyan); }
+
+/* Steering wheel: drag the rim to turn; release springs back to centre. */
+.tc-wheel { width: var(--tc-wheel); height: var(--tc-wheel); pointer-events: auto; touch-action: none; cursor: grab; }
+.tc-wheel.dragging { cursor: grabbing; }
+.tc-wheel-rot { width: 100%; height: 100%; transform: rotate(calc(var(--s, 0) * 110deg)); transition: transform 0.18s var(--ease); will-change: transform; filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.55)); }
+.tc-wheel.dragging .tc-wheel-rot { transition: none; }
+.tc-wheel-rot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+/* Pedals (bottom right): a tall GAS pedal with BRAKE and DRIFT stacked beside it. */
+.tc-pedals { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: grid; grid-template-columns: auto auto; grid-template-areas: "hbrake gas" "brake gas"; gap: var(--tc-gap); align-items: stretch; }
+.tc-btn.tc-hbrake { grid-area: hbrake; width: var(--tc-hb-w); height: var(--tc-hb-h); font-size: 10.5px; letter-spacing: 0.1em; color: #ffd6f6; background: linear-gradient(165deg, rgba(46, 14, 42, 0.84), rgba(16, 8, 18, 0.68)); border-color: rgba(255, 90, 215, 0.42); }
+.tc-btn.tc-hbrake.held { background: linear-gradient(165deg, rgba(255, 79, 216, 0.9), rgba(150, 24, 120, 0.9)); border-color: #ffb0f0; color: #fff; }
+.tc-btn.tc-brake { grid-area: brake; width: var(--tc-brake-w); height: var(--tc-brake-h); font-size: 14px; color: #ffd9de; background: linear-gradient(165deg, rgba(52, 16, 22, 0.84), rgba(16, 8, 11, 0.68)); border-color: rgba(255, 110, 125, 0.42); }
+.tc-btn.tc-brake.held { background: linear-gradient(165deg, rgba(255, 67, 88, 0.9), rgba(160, 26, 42, 0.9)); border-color: #ff9aa6; color: #fff; }
+.tc-btn.tc-gas { grid-area: gas; width: var(--tc-gas-w); font-size: 21px; letter-spacing: 0.1em; color: #fff; background: linear-gradient(165deg, #2aa8ff 0%, #1479e8 55%, #0e57b8 100%); border-color: rgba(140, 220, 255, 0.78); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 10px 24px rgba(20, 120, 235, 0.35); }
+.tc-btn.tc-gas.held { background: linear-gradient(165deg, #6fd6ff 0%, #2aa8ff 55%, #1479e8 100%); border-color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 0 26px rgba(69, 232, 255, 0.6); }
+
+/* Pause button (top centre). */
+.tc-btn.tc-pause { position: absolute; left: 50%; top: max(10px, env(safe-area-inset-top)); transform: translateX(-50%); width: 48px; height: 38px; clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px); }
+.tc-btn.tc-pause::before { content: ''; width: 13px; height: 15px; border-left: 4px solid var(--hud-accent, var(--cyan)); border-right: 4px solid var(--hud-accent, var(--cyan)); }
 .tc-btn.tc-pause.held { transform: translateX(-50%) scale(0.95); }
 
-/* Narrow portrait phones: smaller steering and pedal buttons so the two thumb clusters never touch. */
+/* Narrow portrait phones: smaller steering and pedals so the two thumb clusters never touch. */
 @media (max-width: 520px) {
-  html.touch-ui .tc-steer, html.touch-ui .tc-pedals { gap: 6px; }
-  html.touch-ui .tc-left, html.touch-ui .tc-right { width: 68px; height: 68px; border-radius: 18px; font-size: 26px; }
-  html.touch-ui .tc-hbrake { width: 46px; height: 46px; border-radius: 14px; font-size: 9px; }
-  html.touch-ui .tc-brake { width: 56px; height: 56px; border-radius: 16px; font-size: 11px; }
-  html.touch-ui .tc-gas { width: 72px; height: 72px; border-radius: 20px; font-size: 16px; }
-  html.touch-ui .tc-reset { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
+  .touch-controls { --tc-gap: 5px; --tc-steer-btn: 68px; --tc-wheel: 100px; --tc-slider-w: min(260px, calc(100vw - 176px)); --tc-gas-w: 72px; --tc-brake-w: 54px; --tc-brake-h: 48px; --tc-hb-w: 44px; --tc-hb-h: 38px; }
+  .tc-slider { height: 58px; padding: 0 20px; }
+  .tc-slider-knob { width: 40px; height: 40px; }
+  .tc-slider-knob i { inset: 12px; }
+  .tc-btn.tc-gas { font-size: 18px; }
+  html.touch-ui .hud-speedo { bottom: 162px; }
+  html.touch-ui .rally-panel, html.touch-ui .drift-panel { bottom: 170px; }
 }
 
-/* Very small portrait phones (320 px wide): tighter buttons, compact timer, no rally/drift panels. */
+/* Very small portrait phones (320 px wide): tighter controls, compact timer, no rally/drift panels. */
 @media (max-width: 340px) {
-  html.touch-ui .tc-steer { gap: 4px; }
-  html.touch-ui .tc-left, html.touch-ui .tc-right { width: 60px; height: 60px; border-radius: 16px; font-size: 24px; }
-  html.touch-ui .tc-pedals { gap: 4px; }
-  html.touch-ui .tc-hbrake { width: 40px; height: 40px; border-radius: 12px; }
-  html.touch-ui .tc-brake { width: 48px; height: 48px; border-radius: 14px; }
-  html.touch-ui .tc-gas { width: 62px; height: 62px; border-radius: 18px; font-size: 15px; }
-  html.touch-ui .tc-reset { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 68px); }
+  .touch-controls { --tc-gap: 4px; --tc-steer-btn: 60px; --tc-wheel: 88px; --tc-slider-w: min(190px, calc(100vw - 146px)); --tc-gas-w: 60px; --tc-brake-w: 46px; --tc-brake-h: 40px; --tc-hb-w: 38px; --tc-hb-h: 32px; }
+  .tc-slider { height: 52px; padding: 0 18px; }
+  .tc-slider-knob { width: 36px; height: 36px; }
+  .tc-slider-knob i { inset: 10px; }
+  .tc-chip { height: 30px; padding: 0 8px; }
+  .tc-chip.tc-reset { width: 30px; font-size: 18px; }
+  .tc-btn.tc-hbrake { font-size: 9px; }
+  .tc-btn.tc-brake { font-size: 12px; }
+  .tc-btn.tc-gas { font-size: 16px; }
+  html.touch-ui .hud-speedo { bottom: 150px; }
   html.touch-ui .hud-timer { padding: 4px 8px 5px; }
   html.touch-ui .hud-timer b, html.touch-ui .hud-objective b { font-size: 22px; }
   html.touch-ui .rally-panel, html.touch-ui .drift-panel { display: none; }
 }
 
-/* Landscape phones: the boot screen must fit a short viewport so TAP TO ENTER stays on screen. */
+/* Landscape phones: compact controls, and the boot screen must fit a short viewport so TAP TO ENTER stays on screen. */
 @media (max-height: 480px) {
+  .touch-controls { --tc-gap: 5px; --tc-steer-btn: 64px; --tc-wheel: 92px; --tc-slider-w: min(240px, calc(100vw - 176px)); --tc-gas-w: 70px; --tc-brake-w: 56px; --tc-brake-h: 46px; --tc-hb-w: 46px; --tc-hb-h: 38px; }
+  .tc-slider { height: 54px; padding: 0 19px; }
+  .tc-slider-knob { width: 38px; height: 38px; }
+  .tc-slider-knob i { inset: 11px; }
+  html.touch-ui .hud-speedo { bottom: 118px; }
   /* Menus: drop the keyboard help bar and the big hero so all seven entries fit without scrolling. */
   html.touch-ui .screen { padding: 58px 14px 10px; }
   html.touch-ui .helpbar { display: none; }
@@ -946,6 +1012,17 @@ html.touch-ui .rally-panel ~ .drift-panel { display: none; }
   html.touch-ui .boot-pillars span { padding: 4px 8px; font-size: 8px; }
   html.touch-ui .boot-enter { min-height: 52px; font-size: 22px; width: min(340px, 80vw); }
   html.touch-ui .boot-note { margin-top: 10px; }
+}
+
+/* Small portrait phones that are also short (for example 320×480): keep the speedo above the steering zone. */
+@media (max-height: 480px) and (max-width: 520px) {
+  html.touch-ui .hud-speedo { bottom: 150px; }
+}
+
+/* Very short landscape screens (for example 320 px tall): hide the rally/drift panels and shrink the speedo. */
+@media (max-height: 350px) {
+  html.touch-ui .rally-panel, html.touch-ui .drift-panel { display: none; }
+  html.touch-ui .hud-speedo { transform: scale(0.82); transform-origin: right bottom; }
 }
 
 @media (prefers-reduced-motion: reduce) {
