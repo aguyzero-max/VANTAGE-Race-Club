@@ -31,8 +31,9 @@ npm run preview  # serve the production bundle on port 3000
 | Menus | D-pad / left stick, A confirm, B back, LB / RB tabs | Arrows, Enter, Esc, Q / E |
 
 In the garage, Q / E (or triggers) rotate the showroom camera. Keyboard bindings, deadzone
-and steering curve are editable in Settings → Controls. The controller layout is fixed to the
-standard gamepad map.
+and steering curve are editable in Settings → Controls. On a touch device, Settings →
+Controls shows the Touch Steering choice instead of the keyboard bindings. The controller
+layout is fixed to the standard gamepad map.
 
 **Touch (phones and tablets):** the on-screen controls show only when the device tag (user
 agent) names a touch device (Android, iPhone, iPad, iPod, Mobile, Tablet and similar). A
@@ -54,7 +55,11 @@ wheel. The choice is saved and comes back next time.
 A reset button (↺) sits beside the chip. On the right, DRIFT and BRAKE are stacked beside
 a tall GAS pedal. A pause button sits at the top centre. Every finger is tracked on its
 own, so you can steer and hold throttle at the same time. Menus, cards, settings rows and
-modals are tapped directly (settings rows step to the next value). The boot button reads
+modals are tapped directly. On touch screens every Settings row has its own controls:
+− and + buttons with a slider for numbers, ‹ and › buttons for choices, and a switch for
+on/off rows. Controls also offers a Touch Steering choice (slider, buttons or wheel), the
+same choice as the STEER chip in a race. Keyboard bindings stay on devices with a
+keyboard. The boot button reads
 TAP TO ENTER, the race HUD moves clear of the thumbs, and the music result buttons stay
 pinned at the bottom of the result sheet. Landscape is the intended play orientation;
 portrait works too.

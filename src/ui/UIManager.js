@@ -163,6 +163,7 @@ export class UIManager {
     this.hudEl = null;
 
     this.root.addEventListener('click', (e) => this._onClick(e));
+    this.root.addEventListener('input', (e) => this._onSettingInput(e));
     this.root.addEventListener('pointerover', (e) => {
       if (this.loading || this.transitioning || this.splashing || this.remapping) return;
       const el = e.target.closest?.('[data-focus]');
@@ -276,6 +277,7 @@ export class UIManager {
         credits: 'Back returns to the main menu.'
       }[this.screen] || '';
     }
+    if (this.screen === 'settings' && this._isTouchUI()) text = 'Tap − or + to change a value. Drag a slider or tap a switch.';
     ctx.textContent = text;
     const adjust = el?.dataset?.navAdjust === '1';
     keys.innerHTML = adjust
@@ -595,6 +597,8 @@ export class UIManager {
 
   _onClick(e) {
     if (this.loading || this.transitioning || this.splashing) return;
+    // Sliders handle their own drag input; a tap on one must not count as a +1 step.
+    if (e.target.closest?.('input.setting-range')) return;
     const el = e.target.closest?.('[data-action]');
     if (!el || el.hasAttribute('disabled')) return;
     e.preventDefault();
@@ -1557,12 +1561,20 @@ export class UIManager {
     }
     // Controls
     const kb = s.controls.keyboard;
-    const rows = [
+    const touch = this._isTouchUI();
+    const rows = [];
+    if (touch) rows.push({ kind: 'touchsteer', path: 'touchSteer', label: 'Touch Steering', help: 'On-screen steering used in races: a centred slider, left and right buttons, or a turning wheel.', options: TOUCH_STEER_MODES });
+    rows.push(
       range('controls.deadzone', 'Stick Deadzone', 'Ignore small left-stick movements around centre.', 0, 0.4, 0.02),
       range('controls.steerCurve', 'Stick Steering Curve', 'Higher values give finer control near centre and more lock at full deflection.', 1, 2, 0.05),
       { kind: 'status', label: 'Controller Layout', value: 'STANDARD GAMEPAD', help: 'RT throttle • LT brake • Left stick steer • A handbrake • Y reset • Start pause • D-pad / left stick navigation • A confirm • B back • LB / RB tabs.' }
-    ];
-    KEYBOARD_ACTIONS.forEach((a) => rows.push({ kind: 'key', action: a.id, label: a.label, help: `Change the keyboard key for ${a.label.toLowerCase()}. Press a new key, or Escape to cancel.` }));
+    );
+    if (touch) {
+      // A touch screen has no keyboard to press, so remapping stays on devices with a keyboard.
+      rows.push({ kind: 'status', label: 'Keyboard Bindings', value: 'KEYBOARD ONLY', help: 'Keyboard keys are changed on a device with a keyboard. Touch devices use the on-screen controls.' });
+    } else {
+      KEYBOARD_ACTIONS.forEach((a) => rows.push({ kind: 'key', action: a.id, label: a.label, help: `Change the keyboard key for ${a.label.toLowerCase()}. Press a new key, or Escape to cancel.` }));
+    }
     rows.push({ kind: 'action', action: 'reset', label: 'Restore Default Settings', help: 'Reset graphics, audio, gameplay and controls to their original values. Save data is not affected.' });
     return rows;
   }
@@ -1586,15 +1598,38 @@ export class UIManager {
       const val = String(row.path.split('.').reduce((o, k) => o[k], s));
       return row.labels?.[val] || val.toUpperCase();
     }
+    if (row.kind === 'touchsteer') return String(this.touchSteerMode || 'slider').toUpperCase();
     if (row.kind === 'fullscreen') return document.fullscreenElement ? 'FULLSCREEN' : 'WINDOWED';
     return row.value || '';
   }
 
+  _isTouchUI() { return document.documentElement.classList.contains('touch-ui'); }
+
+  /** Live slider drag: write the value, apply it and update the readout without re-rendering. */
+  _onSettingInput(e) {
+    const el = e.target;
+    if (!el?.matches?.('input.setting-range')) return;
+    const path = el.dataset.path;
+    if (!path) return;
+    const seg = path.split('.');
+    let obj = this.save.settings;
+    for (let i = 0; i < seg.length - 1; i++) obj = obj[seg[i]];
+    obj[seg[seg.length - 1]] = parseFloat(el.value);
+    this.game.applySettings();
+    const out = el.closest('.setting-row')?.querySelector('.s-value');
+    if (out) out.textContent = this._formatSettingValue({ kind: 'range', path });
+    const now = performance.now();
+    if (now - (this._lastRangeTick || 0) > 90) { this._lastRangeTick = now; this.game.audio.sfx('tick'); }
+  }
+
   _settingRow(row) {
+    const touch = this._isTouchUI();
+    const help = escapeHTML(row.help || '');
     if (row.kind === 'status') {
       return `<div class="setting-row status-row"><div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>${escapeHTML(row.help || '')}</small></div><span class="s-value status-val">${escapeHTML(row.value || '')}</span><span class="s-hint"></span></div>`;
     }
     if (row.kind === 'key') {
+      if (touch) return '';
       const key = this.save.settings.controls.keyboard[row.action] || '—';
       return `<button class="setting-row key-row" data-focus data-focus-key="key:${row.action}" data-action="remap-key" data-key-action="${row.action}" data-help="${escapeHTML(row.help || '')}"><div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>Keyboard binding</small></div><span class="s-value"><kbd class="keycap">${escapeHTML(prettyKey(key))}</kbd></span><span class="s-hint">CHANGE</span></button>`;
     }
@@ -1602,8 +1637,47 @@ export class UIManager {
       return `<button class="setting-row key-row" data-focus data-focus-key="setting:reset" data-action="reset-settings" data-help="${escapeHTML(row.help || '')}"><div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>Does not erase your records, unlocks or credits</small></div><span class="s-value"><span class="reset-chip">RESET</span></span><span class="s-hint">↺</span></button>`;
     }
     const val = this._formatSettingValue(row);
-    const attrs = row.kind === 'range' ? `data-min="${row.min}" data-max="${row.max}" data-step="${row.step}"` : row.kind === 'select' ? `data-options="${row.options.join(',')}"` : '';
     const valueClass = row.kind === 'toggle' ? (val === 'ON' ? 'on' : 'off') : '';
+    if (touch) {
+      const label = escapeHTML(row.label);
+      const key = `setting:${row.path}`;
+      if (row.kind === 'range') {
+        const cur = Number(row.path.split('.').reduce((o, k) => o[k], this.save.settings));
+        const step = `data-path="${row.path}" data-kind="range" data-min="${row.min}" data-max="${row.max}" data-step="${row.step}"`;
+        return `<div class="setting-row touch-row touch-range" data-focus data-focus-key="${key}" data-action="setting-adjust" ${step} data-dir="1" data-nav-adjust="1" data-help="${help}">
+          <div class="s-top"><div class="s-info"><span class="s-label">${label}</span><small>${escapeHTML(row.help || '')}</small></div><span class="s-value">${escapeHTML(val)}</span></div>
+          <div class="touch-ctl">
+            <button type="button" class="touch-step" data-action="setting-adjust" ${step} data-dir="-1" aria-label="Decrease ${label}">−</button>
+            <input class="setting-range" type="range" min="${row.min}" max="${row.max}" step="${row.step}" value="${cur}" data-path="${row.path}" aria-label="${label}">
+            <button type="button" class="touch-step" data-action="setting-adjust" ${step} data-dir="1" aria-label="Increase ${label}">+</button>
+          </div>
+        </div>`;
+      }
+      if (row.kind === 'select' || row.kind === 'touchsteer') {
+        const opts = (row.options || []).join(',');
+        const a = `data-kind="${row.kind}" ${row.kind === 'touchsteer' ? '' : `data-path="${row.path}" `}data-options="${opts}"`;
+        return `<div class="setting-row touch-row touch-select" data-focus data-focus-key="${key}" data-action="setting-adjust" ${a} data-dir="1" data-nav-adjust="1" data-help="${help}">
+          <div class="s-info"><span class="s-label">${label}</span><small>${escapeHTML(row.help || '')}</small></div>
+          <div class="touch-stepper">
+            <button type="button" class="touch-step" data-action="setting-adjust" ${a} data-dir="-1" aria-label="Previous ${label}">‹</button>
+            <span class="s-value">${escapeHTML(val)}</span>
+            <button type="button" class="touch-step" data-action="setting-adjust" ${a} data-dir="1" aria-label="Next ${label}">›</button>
+          </div>
+        </div>`;
+      }
+      if (row.kind === 'toggle') {
+        return `<div class="setting-row touch-row touch-toggle" data-focus data-focus-key="${key}" data-action="setting-adjust" data-path="${row.path}" data-kind="toggle" data-dir="1" data-nav-adjust="1" data-help="${help}">
+          <div class="s-info"><span class="s-label">${label}</span><small>${escapeHTML(row.help || '')}</small></div>
+          <div class="touch-switch-wrap"><span class="s-value ${valueClass}">${escapeHTML(val)}</span><span class="touch-switch ${val === 'ON' ? 'on' : ''}" aria-hidden="true"><i></i></span></div>
+        </div>`;
+      }
+      // Fullscreen: one tap switches windowed / fullscreen.
+      return `<button class="setting-row touch-tap" data-focus data-focus-key="${key}" data-action="setting-adjust" data-path="${row.path}" data-kind="${row.kind}" data-dir="1" data-nav-adjust="1" data-help="${help}">
+        <div class="s-info"><span class="s-label">${label}</span><small>${escapeHTML(row.help || '')}</small></div>
+        <span class="s-value">${escapeHTML(val)}</span><span class="s-hint"></span>
+      </button>`;
+    }
+    const attrs = row.kind === 'range' ? `data-min="${row.min}" data-max="${row.max}" data-step="${row.step}"` : row.kind === 'select' ? `data-options="${row.options.join(',')}"` : '';
     return `<button class="setting-row" data-focus data-focus-key="setting:${row.path}" data-action="setting-adjust" data-path="${row.path}" data-kind="${row.kind}" ${attrs} data-dir="1" data-nav-adjust="1" data-help="${escapeHTML(row.help || '')}">
       <div class="s-info"><span class="s-label">${escapeHTML(row.label)}</span><small>${escapeHTML(row.help || '')}</small></div>
       <span class="s-value ${valueClass}">${escapeHTML(val)}</span>
@@ -1631,7 +1705,7 @@ export class UIManager {
         <div class="page-panel glass scroll-area settings-panel">
           <div class="settings-intro"><span class="eyebrow">${SETTINGS_TABS[tabIndex].label}</span><p>${this._settingsIntro(this.settingsTab)}</p></div>
           <div class="settings-list">${rows.map((r) => this._settingRow(r)).join('')}</div>
-          <div class="settings-foot">Changes save immediately. Graphics settings apply live. Press B or click Main Menu to leave.</div>
+          <div class="settings-foot">${this._isTouchUI() ? 'Changes save immediately. Graphics settings apply live. Tap Main Menu to leave.' : 'Changes save immediately. Graphics settings apply live. Press B or click Main Menu to leave.'}</div>
         </div>
       </section>`;
     this._renderChrome();
@@ -1643,7 +1717,9 @@ export class UIManager {
       graphics: 'Scale the renderer to your hardware. Resolution, shadow, reflection, texture and bloom settings apply immediately. VSync is controlled by the browser compositor.',
       audio: 'Five independent volume buses. Engine and environment layers use the engine and environment buses; Music Rally soundtracks follow the music bus.',
       gameplay: 'Tune steering, camera and force feedback. These values do not change vehicle performance or VPI.',
-      controls: 'Keyboard bindings are remappable. The controller uses the standard gamepad layout, with deadzone, steering curve and rumble controls.'
+      controls: this._isTouchUI()
+        ? 'Choose the on-screen touch steering control here. Stick deadzone and steering curve tune a connected gamepad. Keyboard bindings can be changed on a device with a keyboard.'
+        : 'Keyboard bindings are remappable. The controller uses the standard gamepad layout, with deadzone, steering curve and rumble controls.'
     }[tab] || '';
   }
 
@@ -1655,6 +1731,13 @@ export class UIManager {
     const s = this.save.settings;
     const kind = el.dataset.kind;
     const path = el.dataset.path;
+    if (kind === 'touchsteer') {
+      const idx = (TOUCH_STEER_MODES.indexOf(this.touchSteerMode) + dir + TOUCH_STEER_MODES.length) % TOUCH_STEER_MODES.length;
+      this.setTouchSteerMode(TOUCH_STEER_MODES[idx]);
+      this.game.audio.sfx('move');
+      this.showSettings('setting:touchSteer', true);
+      return;
+    }
     if (kind === 'fullscreen') { this._toggleFullscreen(); return; }
     if (!path) return;
     const seg = path.split('.');
