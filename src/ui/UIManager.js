@@ -1844,7 +1844,7 @@ export class UIManager {
               <ul>
                 <li><b>Rendering:</b> Three.js, WebGL 2, ACES tone mapping, PMREM reflections, HDR bloom, dynamic vehicle shadows.</li>
                 <li><b>Physics:</b> Fixed 120 Hz arcade model with tire grip, drift, momentum, surfaces and barrier response.</li>
-                <li><b>Audio:</b> supplied menu tracks and sound effects are preloaded at boot. Menu tracks are sequenced without gaps on the Web Audio clock; supplied SFX are balanced by loudness. Engines, tires, countdown/beat cues and fallback room/race music are synthesised at runtime.</li>
+                <li><b>Audio:</b> supplied menu tracks, sound effects and engine loops are preloaded at boot. Menu tracks are sequenced without gaps on the Web Audio clock; supplied SFX are balanced by loudness. Each combustion engine profile plays recorded low-rpm and high-rpm loops (CC0 "Car Engine Sounds" library on the Internet Archive) with playback rate, crossfade and filtering driven by RPM and throttle. The electric profile, tires, countdown/beat cues and fallback room/race music are synthesised at runtime.</li>
                 <li><b>Save data:</b> Local storage profile with records, snapshots, ghosts, settings and progression.</li>
                 <li><b>Fonts:</b> Barlow Condensed and Inter (SIL Open Font License).</li>
               </ul>
@@ -1867,7 +1867,8 @@ export class UIManager {
               <ul>
                 <li><b>Main menu music:</b> supplied titleintro, introtransistion and titlemain loops. First main-menu visit plays the one-time sequence; later visits play titlemain. Room tracks can be mapped per room; until then the procedural loop plays.</li>
                 <li><b>Music Rally soundtrack:</b> <code>theshatteringcircle.ogg</code> for The Shattering Circle, preloaded at boot and synced to its MIDI-derived beat grid (179 measures, ten sections). TabloidJargonPress awaits its audio file and runs on the labelled beat clock; no substitute music is played.</li>
-                <li><b>Sound effects:</b> supplied pack of 23 files, preloaded at boot. Covers menu move, tab, confirm, back, negative, positive, major room enter/back, important enter, message, buy, unlock, rare unlock, achievement, finish/champion jingles, applause, crowd boo, ghost view and the scroll/ticker click. Engine, tire, countdown, go, checkpoint, collision and beat cues stay synthesised.</li>
+                <li><b>Sound effects:</b> supplied pack of 23 files, preloaded at boot. Covers menu move, tab, confirm, back, negative, positive, major room enter/back, important enter, message, buy, unlock, rare unlock, achievement, finish/champion jingles, applause, crowd boo, ghost view and the scroll/ticker click. Tire, countdown, go, checkpoint, collision and beat cues stay synthesised.</li>
+                <li><b>Engine sounds:</b> 12 loops cut from the CC0 1.0 <i>Car Engine Sounds</i> collection (Internet Archive, item car-engines; uploaded by JasonBurke). Low-rpm and high-rpm loops for the inline-4, turbo inline-4, flat-6, V8, high-rev V8 and V12 profiles come from Honda Civic Type R, Lancia Delta HF Integrale, Porsche Cayman S, Dodge Challenger Hellcat, McLaren 720S and Aston Martin Vulcan recordings. The EV profile stays synthesised.</li>
                 <li><b>Ticker clicks:</b> the scroll click also plays for each item passed when a list scrolls to a new focus, and for each step when reward, credit or VPI numbers roll to their final value.</li>
                 <li><b>Other music:</b> race music and rooms without a supplied track are generated at runtime.</li>
                 <li><b>Scenery &amp; vehicles:</b> procedural geometry and canvas textures. No third-party art assets.</li>

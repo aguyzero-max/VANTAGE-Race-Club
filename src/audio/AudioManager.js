@@ -1,15 +1,27 @@
-// Supplied music and SFX files are preloaded once at boot (fetch + decode) and played from
-// AudioBuffers, which lets the title intro -> transition -> main theme chain run with no gaps.
-// Engines, tires, fallback music and unsupplied SFX are synthesised with the Web Audio API.
+// Supplied music, SFX and engine loops are preloaded once at boot (fetch + decode) and
+// played from AudioBuffers, which lets the title intro -> transition -> main theme chain run
+// with no gaps. Tyres, wind, ambience, fallback music and unsupplied SFX are synthesised
+// with the Web Audio API.
 // Buses: master -> music / engine / environment / UI. Every bus follows the saved settings.
 
+// Engine voices. Combustion profiles play a pair of recorded loops (low-rpm and high-rpm,
+// cut from CC0 recordings of real cars; see ENGINE_LOOPS in data/audio.js). Playback rate,
+// the crossfade between the two loops and the lowpass filter follow RPM, throttle and
+// speed, while the two synthesised oscillators stay underneath as a low sub layer. Without
+// the recordings, or for the EV profile (no recording), the oscillators alone give the
+// original synthetic voice.
+//   f / g     oscillator pitch scale / level scale
+//   loRate    [min, max] playback rate of the low-rpm loop from idle to redline
+//   hiRate    [min, max] playback rate of the high-rpm loop
+//   hiMix     RPM range (0..1) over which the high-rpm loop fades in
+//   level     loudness scale of the recorded layers
 const ENGINE_PROFILES = {
-  inline4:       { f: 1.0,  g: 0.92, sub: 'sawtooth',  timbre: 'square' },
-  flat6:         { f: 1.28, g: 0.9,  sub: 'sawtooth',  timbre: 'triangle' },
-  v8:            { f: 0.82, g: 1.08, sub: 'sawtooth',  timbre: 'square' },
-  v8_high:       { f: 1.38, g: 1.0,  sub: 'sawtooth',  timbre: 'sawtooth' },
-  v12:           { f: 1.72, g: 1.0,  sub: 'sawtooth',  timbre: 'triangle' },
-  inline4_turbo: { f: 1.14, g: 0.95, sub: 'square',    timbre: 'sawtooth' },
+  inline4:       { f: 1.0,  g: 0.92, sub: 'sawtooth',  timbre: 'square',   loRate: [0.72, 1.28], hiRate: [0.74, 1.50], hiMix: [0.36, 0.68], level: 0.62 },
+  flat6:         { f: 1.28, g: 0.9,  sub: 'sawtooth',  timbre: 'triangle', loRate: [0.72, 1.30], hiRate: [0.76, 1.52], hiMix: [0.36, 0.68], level: 0.60 },
+  v8:            { f: 0.82, g: 1.08, sub: 'sawtooth',  timbre: 'square',   loRate: [0.72, 1.25], hiRate: [0.74, 1.50], hiMix: [0.34, 0.66], level: 0.68 },
+  v8_high:       { f: 1.38, g: 1.0,  sub: 'sawtooth',  timbre: 'sawtooth', loRate: [0.74, 1.32], hiRate: [0.78, 1.58], hiMix: [0.38, 0.70], level: 0.64 },
+  v12:           { f: 1.72, g: 1.0,  sub: 'sawtooth',  timbre: 'triangle', loRate: [0.74, 1.32], hiRate: [0.78, 1.60], hiMix: [0.38, 0.70], level: 0.62 },
+  inline4_turbo: { f: 1.14, g: 0.95, sub: 'square',    timbre: 'sawtooth', loRate: [0.72, 1.28], hiRate: [0.74, 1.50], hiMix: [0.36, 0.68], level: 0.60 },
   ev:            { f: 2.35, g: 0.34, sub: 'triangle',  timbre: 'sine' }
 };
 
@@ -40,6 +52,7 @@ export class AudioManager {
     this._rallyStartCtx = 0;
     this._rallyEnded = false;
     this._engineNodes = null;
+    this._engineSamples = null;
     this._noise = null;
     this._lastSfx = {};
 
@@ -168,6 +181,15 @@ export class AudioManager {
     osc2.connect(g2).connect(filter);
     osc1.start(); osc2.start();
 
+    // Recorded engine layers: low-rpm and high-rpm loop gains -> lowpass -> engine bus.
+    const sampleFilter = ctx.createBiquadFilter();
+    sampleFilter.type = 'lowpass';
+    sampleFilter.frequency.value = 3200;
+    sampleFilter.Q.value = 0.7;
+    const sampleGain = ctx.createGain();
+    sampleGain.gain.value = 0;
+    sampleFilter.connect(sampleGain).connect(this.engineBus);
+
     // Tire scrub / road hum.
     const tireSrc = this._noiseSource();
     const tireFilter = ctx.createBiquadFilter();
@@ -192,7 +214,7 @@ export class AudioManager {
     ambSrc.connect(ambFilter).connect(ambGain).connect(this.envBus);
     ambSrc.start();
 
-    this._engineNodes = { out, filter, osc1, osc2, g1, g2, tireGain, tireFilter, windGain, windFilter, ambGain, ambFilter };
+    this._engineNodes = { out, filter, osc1, osc2, g1, g2, sampleFilter, sampleGain, tireGain, tireFilter, windGain, windFilter, ambGain, ambFilter };
   }
 
   startEngine(profile = 'inline4') {
@@ -200,9 +222,61 @@ export class AudioManager {
     this.engineProfile = ENGINE_PROFILES[profile] ? profile : 'inline4';
     this.engineOn = true;
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    const want = this.engineProfile;
+    if (!this._startEngineSamples(want) && !this.preloadState.done) {
+      // Engine loops are still loading: attach them to the running engine once preload ends.
+      this._afterPreload(() => { if (this.engineOn && this.engineProfile === want) this._startEngineSamples(want); });
+    }
   }
 
-  stopEngine() { this.engineOn = false; }
+  /** Create looping sources for the profile's recorded low- and high-rpm loops, if loaded. */
+  _startEngineSamples(profile) {
+    const ctx = this.ctx;
+    const n = this._engineNodes;
+    if (!ctx || !n || !ENGINE_PROFILES[profile]?.loRate) return false;
+    const low = this.buffers.get(`engine.${profile}.low`);
+    const high = this.buffers.get(`engine.${profile}.high`);
+    if (!low && !high) return false;
+    this._dropEngineSamples();
+    const layer = (buffer) => {
+      if (!buffer) return null;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(gain).connect(n.sampleFilter);
+      try { src.start(); } catch { return null; }
+      return { src, gain };
+    };
+    this._engineSamples = { profile, low: layer(low), high: layer(high) };
+    return true;
+  }
+
+  _dropEngineSamples() {
+    const s = this._engineSamples;
+    this._engineSamples = null;
+    if (!s) return;
+    for (const l of [s.low, s.high]) {
+      if (!l) continue;
+      try { l.src.onended = null; l.src.stop(); } catch { /* ignore */ }
+      try { l.src.disconnect(); l.gain.disconnect(); } catch { /* ignore */ }
+    }
+  }
+
+  stopEngine() {
+    this.engineOn = false;
+    const s = this._engineSamples;
+    this._engineSamples = null;
+    if (!s || !this.ctx) return;
+    // Fade the recorded loops out before stopping them so the cut is click-free.
+    const t = this.ctx.currentTime;
+    for (const l of [s.low, s.high]) {
+      if (!l) continue;
+      try { l.gain.gain.setTargetAtTime(0, t, 0.03); l.src.stop(t + 0.15); } catch { /* ignore */ }
+    }
+    if (this._engineNodes) { try { this._engineNodes.sampleGain.gain.setTargetAtTime(0, t, 0.04); } catch { /* ignore */ } }
+  }
 
   updateVehicle(state) {
     if (!this.ctx || !this._engineNodes) return;
@@ -216,16 +290,38 @@ export class AudioManager {
     const kmh = Math.max(0, state.speedKmh || 0);
     const slip = Math.max(0, state.slip || 0);
     const drifting = !!state.drifting;
+    const s = this._engineSamples;
+    const sampled = !!(s && (s.low || s.high));
     const freq = (36 + rpm * 152 + kmh * 0.26) * p.f;
     n.osc1.type = p.sub;
     n.osc2.type = p.timbre;
     n.osc1.frequency.setTargetAtTime(freq, t, 0.035);
     n.osc2.frequency.setTargetAtTime(freq * 1.502, t, 0.035);
-    n.filter.frequency.setTargetAtTime(420 + throttle * 1500 + rpm * 1300 + kmh * 3.2, t, 0.05);
-    n.g1.gain.setTargetAtTime(0.6, t, 0.05);
-    n.g2.gain.setTargetAtTime(this.engineProfile === 'ev' ? 0.08 : 0.22, t, 0.05);
+    // With recordings loaded the oscillators become a low sub layer under the loops.
+    n.filter.frequency.setTargetAtTime((sampled ? 300 + throttle * 950 + rpm * 750 : 420 + throttle * 1500 + rpm * 1300) + kmh * 3.2, t, 0.05);
+    n.g1.gain.setTargetAtTime(sampled ? 0.3 : 0.6, t, 0.05);
+    n.g2.gain.setTargetAtTime(this.engineProfile === 'ev' ? 0.08 : (sampled ? 0.07 : 0.22), t, 0.05);
     const engGain = on ? (0.024 + throttle * 0.055 + rpm * 0.018) * p.g : 0;
-    n.out.gain.setTargetAtTime(engGain, t, 0.07);
+    n.out.gain.setTargetAtTime(engGain * (sampled ? 0.5 : 1), t, 0.07);
+    if (sampled) {
+      // Recorded loops: playback rate climbs with RPM and the high-rpm loop fades in over
+      // the profile's hiMix window (equal-power crossfade). The lowpass opens with throttle.
+      const hiMix = Math.max(0, Math.min(1, (rpm - p.hiMix[0]) / (p.hiMix[1] - p.hiMix[0])));
+      const hiAmt = Math.sin(hiMix * Math.PI * 0.5);
+      const loAmt = Math.cos(hiMix * Math.PI * 0.5);
+      if (s.low) {
+        s.low.src.playbackRate.setTargetAtTime(p.loRate[0] + (p.loRate[1] - p.loRate[0]) * rpm, t, 0.06);
+        s.low.gain.gain.setTargetAtTime(on ? (s.high ? loAmt : 1) : 0, t, 0.05);
+      }
+      if (s.high) {
+        s.high.src.playbackRate.setTargetAtTime(p.hiRate[0] + (p.hiRate[1] - p.hiRate[0]) * rpm, t, 0.06);
+        s.high.gain.gain.setTargetAtTime(on ? (s.low ? hiAmt : 1) : 0, t, 0.05);
+      }
+      n.sampleFilter.frequency.setTargetAtTime(520 + throttle * 5200 + rpm * 3800 + kmh * 5, t, 0.05);
+      n.sampleGain.gain.setTargetAtTime(on ? (0.07 + throttle * 0.22 + rpm * 0.10) * (p.level || 0.6) : 0, t, 0.07);
+    } else {
+      n.sampleGain.gain.setTargetAtTime(0, t, 0.07);
+    }
     n.tireFilter.frequency.setTargetAtTime(950 + slip * 600 + ratio * 420, t, 0.06);
     const tireGain = on ? (drifting ? Math.min(0.15, 0.045 + slip * 0.2) : 0.008 * ratio) : 0;
     n.tireGain.gain.setTargetAtTime(tireGain, t, 0.06);

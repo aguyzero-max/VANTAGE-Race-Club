@@ -221,7 +221,14 @@ All audio listed in `src/data/audio.js` is fetched and decoded once at boot.
 - **Scroll and ticker click (`scrollmoveclick.wav`)**: plays once per item passed when a focus
   move scrolls a list or panel, and once per step when reward credits/VXP, the top-bar credit
   balance, or garage VPI after an upgrade roll to their new value and ease to a stop.
-- **Engines, tyres, countdown/beat cues and race music** stay synthesised at runtime.
+- **Engine loops**: 12 loops in `public/audio/engines/` (`.ogg` with an `.mp3` fallback),
+  cut from the CC0 1.0 *Car Engine Sounds* collection on the Internet Archive
+  (<https://archive.org/details/car-engines>). Each combustion profile has a low-rpm and a
+  high-rpm loop (Honda Civic Type R for inline-4, Lancia Delta HF Integrale for turbo
+  inline-4, Porsche Cayman S for flat-6, Dodge Challenger Hellcat for V8, McLaren 720S for
+  high-rev V8, Aston Martin Vulcan for V12). In a race the loop playback rate follows RPM,
+  the two loops crossfade from low to high RPM, and a lowpass filter opens with throttle.
+  The electric profile, tyres, countdown/beat cues and race music stay synthesised at runtime.
 
 See `public/audio/README.md` for exactly which files go where and how to add more.
 
@@ -230,12 +237,14 @@ See `public/audio/README.md` for exactly which files go where and how to add mor
 - **Supplied and wired**: main menu music — `public/audio/menu/titleintro.ogg`,
   `introtransistion.ogg`, `titlemain.ogg`; Music Rally song — `public/audio/theshatteringcircle.ogg`
   for The Shattering Circle (9.2 MB OGG, 381.3 s, music ends at 363.43 s); sound effects —
-  all 23 files of the supplied pack in `public/sfx/`.
+  all 23 files of the supplied pack in `public/sfx/`; engine loops — 12 loops (6 profiles ×
+  low/high RPM) in `public/audio/engines/` from the CC0 *Car Engine Sounds* collection
+  (<https://archive.org/details/car-engines>).
 - **Not supplied yet**: the Music Rally song TabloidJargonPress and room music for the other
   rooms. Music Rally shows a clear beat-clock fallback and HUD warning until the song is
   added; it never substitutes another song. Rooms without a track use the procedural fallback.
-- **Original/procedural**: all vehicles, circuits, scenery, textures, engine and tyre sounds,
-  countdown/beat cues, race music and fallback room music.
+- **Original/procedural**: all vehicles, circuits, scenery and textures; the electric
+  engine voice, tyre sounds, countdown/beat cues, race music and fallback room music.
 
 ## Verification notes
 

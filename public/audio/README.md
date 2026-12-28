@@ -123,10 +123,44 @@ This file is used for scrolling sequences and rolling numbers:
   advance in tens or hundreds so the ticker stays readable.
 - Reduced-motion setting: numbers jump straight to the final value with no ticks.
 
+## Engine loops (supplied, in `public/audio/engines/`)
+
+Source library: **Car Engine Sounds** by JasonBurke, Internet Archive item
+[`car-engines`](https://archive.org/details/car-engines), released under **CC0 1.0**
+(public domain, no credit required). The archive holds 71 recordings of real cars. From six
+of them, one low-rpm and one high-rpm steady section were cut into seamless 2.2 s loops
+(44.1 kHz stereo, normalised RMS, high-passed at 35 Hz, equal-power 0.35 s crossfade at
+the loop wrap). Both `.ogg` and `.mp3` copies are shipped; preload tries `.ogg` first and
+falls back to `.mp3`.
+
+| Profile (vehicles) | Source recording | Files |
+| --- | --- | --- |
+| `inline4` | Honda Civic Type R | `inline4_lo`, `inline4_hi` |
+| `inline4_turbo` | Lancia Delta HF Integrale | `inline4_turbo_lo`, `inline4_turbo_hi` |
+| `flat6` | Porsche Cayman S | `flat6_lo`, `flat6_hi` |
+| `v8` | Dodge Challenger Hellcat | `v8_lo`, `v8_hi` |
+| `v8_high` | McLaren 720S | `v8_high_lo`, `v8_high_hi` |
+| `v12` | Aston Martin Vulcan | `v12_lo`, `v12_hi` |
+
+How they play (`src/audio/AudioManager.js`):
+
+- Both loops for the current profile run at the same time. Their playback rate climbs with
+  RPM (roughly 0.72×–1.3× for the low loop and 0.74×–1.6× for the high loop, per profile).
+- The high-rpm loop fades in as RPM crosses the profile's `hiMix` window with an equal-power
+  crossfade, so idle and low revs use the low loop and high revs move to the high loop.
+- A lowpass filter on the recorded layers opens with throttle, RPM and speed; the overall
+  level follows throttle and RPM. The two synthesised oscillators remain underneath as a
+  quiet sub layer, and become the full engine voice again if a loop is missing.
+- `ev` has no recording and keeps the synthesised electric motor voice.
+
+The loops are mapped in `ENGINE_LOOPS` in `src/data/audio.js` and preloaded with the rest
+of the audio, under the `engine.<profile>.<low|high>` keys in `audio.buffers`.
+
 ### Not supplied (synthesised at runtime)
 
-`countdown`, `go`, `checkpoint`, `collision`, `beat`, `beatAccent`, plus the engine, tyre,
-wind and ambience layers. Race music and rooms without a mapped track are also synthesised.
+`countdown`, `go`, `checkpoint`, `collision`, `beat`, `beatAccent`, the tyre, wind and
+ambience layers, and the electric (`ev`) engine voice. Race music and rooms without a
+mapped track are also synthesised.
 
 To add another sound, put the file under `public/sfx/` and add `{ file, gain }` to
 `SFX_FILES`. Any name without a file keeps its built-in synthesised sound.

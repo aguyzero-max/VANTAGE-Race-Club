@@ -21,6 +21,11 @@
 // click and is triggered by scrolling lists and counting numbers in UIManager and FocusManager.
 // Any name without a file keeps its built-in synthesised sound (countdown, go, checkpoint,
 // collision and beat are not supplied and stay synthesised).
+//
+// Engine loops live in public/audio/engines/. Each combustion engine profile has a low-rpm
+// and a high-rpm loop cut from a recording in the CC0 "Car Engine Sounds" collection on the
+// Internet Archive (https://archive.org/details/car-engines). Each loop is tried as .ogg and
+// then .mp3; a missing or undecodable loop falls back to the synthesised engine voice.
 
 export const MENU_MUSIC = {
   titleIntro: {
@@ -83,6 +88,18 @@ export const SFX_FILES = {
   cash:         { file: 'sfx/buy.wav', gain: 0.8 }
 };
 
+// Recorded engine loops: profile -> low-rpm and high-rpm loop path (without extension).
+// Sources: CC0 1.0 "Car Engine Sounds" by JasonBurke, Internet Archive, item car-engines.
+// The EV profile has no recording and stays synthesised.
+export const ENGINE_LOOPS = {
+  inline4:       { low: 'audio/engines/inline4_lo',       high: 'audio/engines/inline4_hi' },        // Honda Civic Type R
+  inline4_turbo: { low: 'audio/engines/inline4_turbo_lo', high: 'audio/engines/inline4_turbo_hi' },  // Lancia Delta HF Integrale
+  flat6:         { low: 'audio/engines/flat6_lo',         high: 'audio/engines/flat6_hi' },          // Porsche Cayman S
+  v8:            { low: 'audio/engines/v8_lo',            high: 'audio/engines/v8_hi' },             // Dodge Challenger Hellcat
+  v8_high:       { low: 'audio/engines/v8_high_lo',       high: 'audio/engines/v8_high_hi' },        // McLaren 720S
+  v12:           { low: 'audio/engines/v12_lo',           high: 'audio/engines/v12_hi' }             // Aston Martin Vulcan
+};
+
 // Room transition timing in milliseconds. The screen and music fade out together, then
 // the screen stays pure black, then the corner spinner shows while the next room is built,
 // then the room and its track fade in.
@@ -107,6 +124,13 @@ export function buildPreloadManifest(musicTracks = []) {
   for (const track of musicTracks) {
     const urls = track.files || (track.file ? [track.file] : []);
     if (urls.length) entries.push({ id: `rally.${track.id}`, urls: urls.slice(), group: 'rally' });
+  }
+  for (const [profile, def] of Object.entries(ENGINE_LOOPS)) {
+    for (const layer of ['low', 'high']) {
+      const base = def[layer];
+      if (!base) continue;
+      entries.push({ id: `engine.${profile}.${layer}`, urls: [`${base}.ogg`, `${base}.mp3`], group: 'engine' });
+    }
   }
   for (const [name, def] of Object.entries(SFX_FILES)) {
     if (!def) continue;
