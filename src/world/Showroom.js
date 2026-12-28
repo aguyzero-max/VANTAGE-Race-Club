@@ -60,9 +60,29 @@ function makeFloorText() {
 }
 
 /**
+ * Main-menu b-roll: each shot holds for `dur` seconds, then the camera cuts to the next one.
+ *   az     camera angle around the stage (0 = straight in front of a car with yaw 0)
+ *   yaw    car turntable angle for the shot
+ *   r, h   camera distance and height; fov = lens
+ *   look   height of the look-at point; fwd = look-at offset along the car's nose
+ *   shift  how far the car sits right of centre, as a share of half the screen width
+ *   sweep  sideways camera arc over the shot; push = dolly distance; rise = crane move
+ *   spin   slow turntable turn (rad/s) while the shot holds
+ */
+export const MENU_SHOTS = [
+  { az: 0.62,  yaw: 0.16,  r: 9.1, h: 2.70, fov: 37, look: 0.96, fwd: 0.0,  shift: 0.42, sweep: 0.22,  push: -1.0,  rise: 0.12,  spin: 0.05, dur: 7.5 },
+  { az: 1.02,  yaw: -0.50, r: 7.2, h: 1.10, fov: 33, look: 0.86, fwd: -0.2, shift: 0.46, sweep: -0.16, push: -0.5,  rise: 0.0,   spin: 0.04, dur: 6.2 },
+  { az: 0.95,  yaw: -1.45, r: 6.6, h: 1.55, fov: 34, look: 0.92, fwd: -0.3, shift: 0.44, sweep: 0.18,  push: -0.6,  rise: 0.10,  spin: 0.03, dur: 6.8 },
+  { az: 1.12,  yaw: 0.36,  r: 5.0, h: 0.78, fov: 33, look: 0.68, fwd: 0.85, shift: 0.36, sweep: 0.14,  push: -0.35, rise: 0.05,  spin: 0.0,  dur: 6.0 },
+  { az: -0.62, yaw: -0.30, r: 8.2, h: 4.30, fov: 36, look: 0.82, fwd: 0.0,  shift: 0.42, sweep: -0.22, push: -0.9,  rise: -0.2,  spin: 0.04, dur: 7.0 },
+  { az: -0.10, yaw: -0.02, r: 6.4, h: 0.72, fov: 31, look: 0.80, fwd: 0.6,  shift: 0.38, sweep: 0.10,  push: -0.4,  rise: 0.16,  spin: 0.0,  dur: 6.5 }
+];
+
+/**
  * Animated 3D showroom used behind the main menu and garage.
  * The car sits on a turntable; camera orbit, moving spots, holo rings, screens and particles
- * keep the scene alive without pulling attention away from the UI.
+ * keep the scene alive without pulling attention away from the UI. The main menu cuts
+ * between b-roll shots of the car; the garage keeps the manual orbit.
  */
 export class Showroom {
   constructor({ mode = 'menu' } = {}) {
@@ -85,6 +105,8 @@ export class Showroom {
     this.carRoot.position.y = 0.24;
     this.scene.add(this.carRoot);
     this.carMesh = null;
+    this._shotIndex = 0;
+    this._shotT = 0;
 
     this.accentMaterials = [];
     this.blueMaterials = [];
@@ -329,6 +351,12 @@ export class Showroom {
   setMode(mode) {
     this.mode = mode;
     this.lastManual = this.time - 10; // resume gentle auto orbit
+    if (mode === 'menu') {
+      // Every visit to the main menu (and every car swap) opens on the first b-roll shot.
+      this._shotIndex = 0;
+      this._shotT = 0;
+      this.turntable = MENU_SHOTS[0].yaw;
+    }
   }
 
   setVehicle(view) {
@@ -358,37 +386,74 @@ export class Showroom {
   update(dt, orbitInput = 0) {
     this.time += dt;
     const t = this.time;
-    if (Math.abs(orbitInput) > 0.04) {
-      this.orbitTarget += orbitInput * dt * 1.45;
-      this.lastManual = t;
-    } else if (t - this.lastManual > 3.2) {
-      this.orbitTarget += dt * (this.mode === 'menu' ? 0.075 : 0.05);
-    }
-    this.orbit += (this.orbitTarget - this.orbit) * (1 - Math.exp(-4.5 * dt));
+    const menu = this.mode === 'menu';
 
     // Turntable + a small spin kick when the vehicle changes.
     this.swapT = Math.min(1, this.swapT + dt * 2.2);
     const swapSpin = (1 - this.swapT) * 5.5;
-    const spinSpeed = this.carouselPause ? 0.0 : (this.carouselBoost ? 0.34 : 0.2);
-    this.turntable += (spinSpeed + swapSpin) * dt;
+    let shot = null;
+    if (menu) {
+      // Main-menu b-roll: hold the current shot, then cut to the next one. Each shot sets
+      // the car pose on the turntable and a slow turn while it holds.
+      this._shotT += dt;
+      shot = MENU_SHOTS[this._shotIndex];
+      if (this._shotT >= shot.dur) {
+        this._shotT -= shot.dur;
+        this._shotIndex = (this._shotIndex + 1) % MENU_SHOTS.length;
+        shot = MENU_SHOTS[this._shotIndex];
+        this.turntable = shot.yaw;
+      }
+    } else {
+      if (Math.abs(orbitInput) > 0.04) {
+        this.orbitTarget += orbitInput * dt * 1.45;
+        this.lastManual = t;
+      } else if (t - this.lastManual > 3.2) {
+        this.orbitTarget += dt * 0.05;
+      }
+      this.orbit += (this.orbitTarget - this.orbit) * (1 - Math.exp(-4.5 * dt));
+    }
+    const spinSpeed = menu ? shot.spin : (this.carouselPause ? 0.0 : (this.carouselBoost ? 0.34 : 0.2));
+    this.turntable += (spinSpeed + (menu ? 0 : swapSpin)) * dt;
     if (this.carRoot) {
       this.carRoot.rotation.y = this.turntable;
-      const scale = 0.94 + 0.06 * (1 - Math.pow(1 - this.swapT, 3));
+      // The menu shows each shot fully framed; the garage keeps the swell on a car swap.
+      const scale = menu ? 1 : 0.94 + 0.06 * (1 - Math.pow(1 - this.swapT, 3));
       this.carRoot.scale.setScalar(scale);
     }
 
-    // Camera: menu keeps the car right of centre; garage centres it between the panels.
-    const menu = this.mode === 'menu';
-    const radius = menu ? 9.1 : 8.1;
-    const height = (menu ? 2.75 : 2.45) + Math.sin(t * 0.22) * 0.22;
-    const angle = this.orbit;
-    const camX = Math.sin(angle) * radius;
-    const camZ = Math.cos(angle) * radius;
-    const targetX = menu ? -2.15 : 0.25;
-    const targetY = menu ? 0.96 : 0.82;
-    const targetZ = menu ? 0.15 : 0.0;
-    this.camera.position.set(camX, height, camZ);
-    this.camera.lookAt(targetX, targetY, targetZ);
+    // Camera: the menu plays b-roll shots that keep the car right of centre; the garage
+    // orbits around a centred car between the panels.
+    if (shot) {
+      const u = Math.min(1, this._shotT / shot.dur);
+      const aspect = this.camera.aspect || 16 / 9;
+      // Narrow (portrait) screens step back and soften close-ups so the car stays in frame.
+      const fit = 1 + 0.5 * Math.max(0, 1.2 - aspect);
+      const az = shot.az + shot.sweep * u + Math.sin(t * 0.23) * 0.012;
+      const radius = (shot.r + shot.push * u) * fit;
+      const height = (shot.h + shot.rise * u + Math.sin(t * 0.31) * 0.035) * (1 + 0.12 * (fit - 1));
+      if (this.camera.fov !== shot.fov) {
+        this.camera.fov = shot.fov;
+        this.camera.updateProjectionMatrix();
+      }
+      // Look part-way along the nose for close-ups, then slide the look-at point left in
+      // camera space so the car sits right of centre behind the menu on any screen shape.
+      const fwd = (shot.fwd || 0) * Math.min(1, aspect / 1.5);
+      const halfH = Math.atan(Math.tan((shot.fov * Math.PI) / 360) * aspect);
+      const shift = radius * Math.tan(halfH) * shot.shift;
+      const targetX = Math.sin(shot.yaw) * fwd - Math.cos(az) * shift;
+      const targetZ = Math.cos(shot.yaw) * fwd + Math.sin(az) * shift;
+      this.camera.position.set(Math.sin(az) * radius, height, Math.cos(az) * radius);
+      this.camera.lookAt(targetX, shot.look, targetZ);
+    } else {
+      const radius = 8.1;
+      const height = 2.45 + Math.sin(t * 0.22) * 0.22;
+      if (this.camera.fov !== 37) {
+        this.camera.fov = 37;
+        this.camera.updateProjectionMatrix();
+      }
+      this.camera.position.set(Math.sin(this.orbit) * radius, height, Math.cos(this.orbit) * radius);
+      this.camera.lookAt(0.25, 0.82, 0.0);
+    }
 
     // Moving spotlight carriage.
     const travel = Math.sin(t * 0.34) * 7.5;

@@ -92,7 +92,9 @@ portrait works too.
 - **Settings**: graphics, audio, gameplay and controls; changes apply live and persist.
 - **Presentation**: live 3D showroom on the boot, main menu and garage screens; animated
   track previews on the mission and Time Attack screens; a single shared WebGL renderer with
-  HDR bloom, PMREM reflections, dynamic shadows and procedural track worlds.
+  HDR bloom, PMREM reflections, dynamic shadows and procedural track worlds. The main menu
+  cuts between b-roll shots of the car and, about every 45 seconds, fades the showroom
+  background to black and comes back with the next car the player owns.
 
 ### Fraud Layer alternate track (exclusive to The Shattering Circle)
 

@@ -36,6 +36,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
   linear-gradient(90deg, rgba(3,5,9,0.72) 0%, rgba(3,5,9,0.32) 35%, rgba(3,5,9,0) 58%);
   transition: opacity 0.5s ease, background 0.5s ease;
 }
+/* Black layer over the 3D background only: the main menu fades it in and out between cars. */
+#menu-fade { position: absolute; inset: 0; z-index: 3; background: #000; opacity: 0; pointer-events: none; will-change: opacity; }
 #ui { position: absolute; inset: 0; z-index: 10; pointer-events: none; }
 #ui button, #ui .modal-layer, #ui .mission-list, #ui .briefing, #ui .garage-list, #ui .garage-panel, #ui .page-panel { pointer-events: auto; }
 #ui.is-hud #grade { background: radial-gradient(ellipse at center, rgba(0,0,0,0) 48%, rgba(2,4,8,0.52) 100%), linear-gradient(180deg, rgba(2,4,8,0.55) 0%, rgba(2,4,8,0) 24%, rgba(2,4,8,0) 72%, rgba(2,4,8,0.6) 100%); }

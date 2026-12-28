@@ -11,6 +11,7 @@ import './style.css';
 
 import { CONFIG } from './data/config.js';
 import { TRACKS, TRACK_BY_ID } from './data/tracks.js';
+import { VEHICLES } from './data/vehicles.js';
 import { MUSIC_TRACKS } from './data/music.js';
 import { buildPreloadManifest, ROOM_TRANSITION } from './data/audio.js';
 import { SaveManager } from './systems/SaveManager.js';
@@ -22,6 +23,17 @@ import { WorldView } from './world/WorldView.js';
 import { UIManager } from './ui/UIManager.js';
 import { getVehicleView, upgradeCost } from './systems/VehicleSystem.js';
 import { formatScore, deepClone } from './systems/utils.js';
+
+// Main-menu showcase: after this many seconds the showroom background fades to black and
+// comes back with the next car the player owns.
+const MENU_SHOW_INTERVAL = 45;
+const MENU_SHOW_FADE_OUT = 1.1;
+const MENU_SHOW_HOLD = 0.3;
+const MENU_SHOW_FADE_IN = 1.5;
+function fadeAlpha(p) {
+  const x = Math.min(1, Math.max(0, p));
+  return x * x * (3 - 2 * x);
+}
 
 /**
  * Game orchestrator. Owns the live systems, connects UI actions to races and keeps
@@ -41,6 +53,7 @@ class Game {
     this._roomTransitionInfo = null;
     this._framesRendered = 0;
     this._bootSplashInfo = null;
+    this._menuShow = { phase: 'idle', timer: 0, p: 0, carId: null };
 
     this.saveManager = new SaveManager();
     this.audio = new AudioManager();
@@ -157,6 +170,7 @@ class Game {
       race.update(dt);
     }
 
+    this._updateMenuShowcase(dt);
     const showroomScreen = this.ui.screen === 'boot' || this.ui.screen === 'main' || this.ui.screen === 'garage';
     const orbit = showroomScreen && !this.ui.resultOpen ? this.input.getOrbitInput() : 0;
     this.view.update(dt, orbit);
@@ -432,6 +446,67 @@ class Game {
     if (parent.type === 'missions') this.openMissions(parent.category || 'all', parent.missionId || null);
     else if (parent.type === 'timeattack') this.openTimeAttack(parent.trackId || TRACKS[0].id);
     else this.showMain();
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Main-menu showcase carousel
+  // Every ~45 s on the main menu: fade the 3D background to black, swap to the next car
+  // from the player's garage, then fade back in. The menu itself stays visible.
+  // ---------------------------------------------------------------------------------------
+  _ownedShowcaseCars() {
+    const save = this.saveManager.data;
+    return VEHICLES.filter((v) => save.vehicles?.[v.id]?.owned).map((v) => v.id);
+  }
+
+  _updateMenuShowcase(dt) {
+    const ui = this.ui;
+    const m = this._menuShow;
+    const el = document.getElementById('menu-fade');
+    const inMenu = this._booted && ui.screen === 'main' && !ui.transitioning && !ui.splashing && !ui.loading && !this.starting;
+    if (!inMenu) {
+      if (m.phase !== 'idle') { m.phase = 'idle'; m.timer = 0; m.p = 0; m.carId = null; }
+      if (el && el.style.opacity !== '0') el.style.opacity = '0';
+      return;
+    }
+    if (m.phase === 'idle') {
+      m.phase = 'timer';
+      m.timer = 0;
+      m.p = 0;
+      m.carId = this.saveManager.data.selectedVehicle;
+    }
+    if (m.phase === 'timer') {
+      m.timer += dt;
+      if (m.timer >= MENU_SHOW_INTERVAL && this._ownedShowcaseCars().length > 1) { m.phase = 'out'; m.p = 0; }
+    } else if (m.phase === 'out') {
+      m.p = Math.min(1, m.p + dt / MENU_SHOW_FADE_OUT);
+      if (m.p >= 1) { this._swapShowcaseCar(); m.phase = 'hold'; m.p = 0; }
+    } else if (m.phase === 'hold') {
+      m.p += dt / MENU_SHOW_HOLD;
+      if (m.p >= 1) { m.phase = 'in'; m.p = 0; }
+    } else if (m.phase === 'in') {
+      m.p = Math.min(1, m.p + dt / MENU_SHOW_FADE_IN);
+      if (m.p >= 1) { m.phase = 'timer'; m.timer = 0; m.p = 0; }
+    }
+    let opacity = 0;
+    if (m.phase === 'out') opacity = fadeAlpha(m.p);
+    else if (m.phase === 'hold') opacity = 1;
+    else if (m.phase === 'in') opacity = fadeAlpha(1 - m.p);
+    if (el) el.style.opacity = opacity ? opacity.toFixed(3) : '0';
+  }
+
+  /** Called while the background is fully black: bring in the next owned car. */
+  _swapShowcaseCar() {
+    const save = this.saveManager.data;
+    const owned = this._ownedShowcaseCars();
+    if (owned.length < 2) return;
+    const m = this._menuShow;
+    const cur = m.carId || save.selectedVehicle;
+    const idx = owned.indexOf(cur);
+    const nextId = owned[(idx + 1) % owned.length];
+    const view = getVehicleView(save, nextId);
+    if (!view) return;
+    m.carId = nextId;
+    this.view.showShowroom(view, 'menu');
   }
 
   // ---------------------------------------------------------------------------------------
