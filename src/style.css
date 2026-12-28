@@ -830,6 +830,32 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
   .drift-panel { bottom: 242px; }
   .rally-panel { top: 94px; }
 }
+/* ---------- opening splash ---------- */
+.splash { position: fixed; inset: 0; z-index: 400; background-color: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; opacity: 1; }
+.splash.fading { pointer-events: none; }
+.splash.revealing { background-color: rgba(0, 0, 0, 0); transition: background-color 1.35s ease; pointer-events: none; }
+.splash-names { width: min(1100px, 90vw); text-align: center; padding-bottom: 3vh; opacity: 1; transition: opacity 3s ease; will-change: opacity; }
+.splash.fading .splash-names { opacity: 0; }
+.splash-name { font-family: var(--heading); font-weight: 700; text-transform: none; font-size: clamp(40px, 6.4vw, 88px); line-height: 1; letter-spacing: 0.04em; color: #f4f9fe; text-shadow: 0 0 46px rgba(69, 232, 255, 0.16); opacity: 0; transform: translateY(18px) scale(0.9); transition: opacity 0.75s var(--ease), transform 0.75s var(--ease); }
+.splash-name + .splash-name { margin-top: clamp(6px, 0.9vw, 14px); }
+.splash-name-b { font-weight: 500; color: #d7e6f4; transition-delay: 0.2s; }
+.splash.popped .splash-name { opacity: 1; transform: none; }
+.splash-presents { margin-top: clamp(14px, 1.8vw, 24px); font-family: var(--body); font-size: clamp(11px, 1.1vw, 14px); font-weight: 600; letter-spacing: 0.4em; color: #8fa6bb; text-transform: none; opacity: 0; transform: translateY(10px); transition: opacity 0.75s var(--ease), transform 0.75s var(--ease); transition-delay: 0.42s; }
+.splash.popped .splash-presents { opacity: 1; transform: none; }
+.splash-spinner { position: absolute; right: clamp(20px, 3.4vw, 46px); bottom: clamp(20px, 3.4vw, 42px); width: 32px; height: 32px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.16); border-top-color: var(--cyan); border-right-color: rgba(69, 232, 255, 0.5); opacity: 0; transition: opacity 0.45s ease; animation: rtSpin 0.85s linear infinite; }
+.splash.spinner .splash-spinner { opacity: 1; }
+.splash.fading .splash-spinner { opacity: 0; transition: opacity 0.4s ease; }
+
+/* The title screen settles into frame as the splash black fades away. */
+.boot-screen.reveal .boot-content > * { animation: bootIn 0.95s var(--ease) both; }
+.boot-screen.reveal .boot-content > *:nth-child(1) { animation-delay: 0.04s; }
+.boot-screen.reveal .boot-content > *:nth-child(2) { animation-delay: 0.12s; }
+.boot-screen.reveal .boot-content > *:nth-child(3) { animation-delay: 0.2s; }
+.boot-screen.reveal .boot-content > *:nth-child(4) { animation-delay: 0.28s; }
+.boot-screen.reveal .boot-content > *:nth-child(5) { animation-delay: 0.38s; }
+.boot-screen.reveal .boot-content > *:nth-child(6) { animation-delay: 0.48s; }
+@keyframes bootIn { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

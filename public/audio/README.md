@@ -18,10 +18,11 @@ overlap hides that fade so no dip is audible at a seam (`MENU_SEAM` in
 
 Sequence rules (implemented in `AudioManager.js`):
 
-1. **Title screen**: `titleintro.ogg` loops forever; each pass starts 0.12 s before the
-   previous pass ends, crossfading into it. Browsers block sound until the first key press or
-   click; the loop starts on that first input and is already playing if the browser allowed
-   autoplay.
+1. **Title screen**: `titleintro.ogg` starts as the boot splash text begins to fade out and
+   loops forever; each pass starts 0.12 s before the previous pass ends, crossfading into it.
+   Browsers block sound until the first key press or click; if the browser blocked it at
+   splash time, the loop starts on that first input and is already playing if the browser
+   allowed autoplay.
 2. **First main-menu visit in a session**: pressing Enter lets the current `titleintro` pass
    run to its hand-over boundary. `introtransistion.ogg` starts 0.12 s before that pass ends
    (equal-power crossfade), and `titlemain.ogg` starts 0.12 s before the transition ends.

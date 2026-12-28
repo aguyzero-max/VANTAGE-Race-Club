@@ -59,7 +59,13 @@ standard gamepad map.
 
 All audio listed in `src/data/audio.js` is fetched and decoded once at boot.
 
-- **Title screen**: `titleintro.ogg` loops.
+- **Boot splash**: every page load opens on a black screen while everything important
+  preloads (decoded audio, bundled fonts, boot screen, first 3D showroom frames).
+  "AGuyProductions", "ABot Intelligence" and "presents…" pop up, hold for 2 s, then the
+  corner loading wheel fades in and stays until preloading is done. The text then fades out
+  over 3 s while `titleintro.ogg` starts, and the black fades away as the title screen
+  settles into frame. Input is ignored until the black is gone.
+- **Title screen**: `titleintro.ogg` loops, started as the splash text begins to fade.
 - **Seam-free joins**: every supplied-music hand-over (title intro loop, intro → transition,
   transition → main, main loop and room loops) overlaps the next track 0.12 s over the
   outgoing tail with an equal-power crossfade. The supplied files end with a short fade to

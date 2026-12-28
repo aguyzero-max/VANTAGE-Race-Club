@@ -39,6 +39,8 @@ class Game {
     this._mainVisited = false;      // first main-menu visit in this session plays the title sequence once
     this._transitioning = false;
     this._roomTransitionInfo = null;
+    this._framesRendered = 0;
+    this._bootSplashInfo = null;
 
     this.saveManager = new SaveManager();
     this.audio = new AudioManager();
@@ -92,9 +94,9 @@ class Game {
     const save = this.saveManager.data;
     const view = getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');
     // Preload every supplied audio file (menu tracks, room tracks, rally tracks, SFX) once at boot.
+    // The opening splash covers this; the title track starts as the splash text begins to fade.
     this.audio.preload(buildPreloadManifest(MUSIC_TRACKS));
-    // Title screen music: titleintro loops while the visitor stays on the title.
-    this.audio.playTitleIntro();
+    this.ui.splashing = true;
     this.view.showShowroom(view, 'menu');
     this.ui.showBoot();
     this.input.setPhase('menu');
@@ -112,6 +114,7 @@ class Game {
     window.addEventListener('pagehide', () => { this.saveManager.flush(); });
 
     requestAnimationFrame(this._loop);
+    this._runBootSplash();
   }
 
   // ---------------------------------------------------------------------------------------
@@ -133,7 +136,7 @@ class Game {
     // Poll controller edges and keyboard menu events before anything consumes them.
     this.input.update();
     let events = this.input.consumeEvents();
-    if (events.length && !this.starting && !this.ui.loading && !this.ui.transitioning) {
+    if (events.length && !this.starting && !this.ui.loading && !this.ui.transitioning && !this.ui.splashing) {
       // In the garage, Q / E rotate the showroom camera. Do not let those keys switch class tabs.
       if (this.ui.screen === 'garage' && !this.ui.hudActive) {
         events = events.filter((ev) => !(ev.type === 'tab' && ev.source === 'key'));
@@ -149,12 +152,88 @@ class Game {
     const showroomScreen = this.ui.screen === 'boot' || this.ui.screen === 'main' || this.ui.screen === 'garage';
     const orbit = showroomScreen && !this.ui.resultOpen ? this.input.getOrbitInput() : 0;
     this.view.update(dt, orbit);
+    this._framesRendered++;
   }
 
   // ---------------------------------------------------------------------------------------
   // Menu routing
   // ---------------------------------------------------------------------------------------
   _wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))); }
+
+  /** Resolve once the main loop has rendered `count` showroom frames. */
+  _waitBootFrames(count) {
+    return new Promise((resolve) => {
+      const check = () => { if (this._framesRendered >= count) resolve(); else requestAnimationFrame(check); };
+      check();
+    });
+  }
+
+  /** Resolve once the bundled web fonts used by the title and splash are ready. */
+  _fontsReady() {
+    try {
+      if (!document.fonts) return Promise.resolve();
+      const loads = [
+        document.fonts.load('500 64px "Barlow Condensed"'),
+        document.fonts.load('700 64px "Barlow Condensed"'),
+        document.fonts.load('900 64px "Barlow Condensed"'),
+        document.fonts.load('500 14px "Inter"'),
+        document.fonts.load('600 14px "Inter"'),
+        document.fonts.load('700 14px "Inter"')
+      ].map((p) => Promise.resolve(p).catch(() => {}));
+      return Promise.all([...loads, Promise.resolve(document.fonts.ready).catch(() => {})]);
+    } catch { return Promise.resolve(); }
+  }
+
+  /**
+   * Opening splash, once per page load:
+   *   black screen -> "AGuyProductions / ABot Intelligence / presents…" pop up -> 2 s hold
+   *   -> loading wheel fades in at the bottom right -> wait until everything important is
+   *   ready (decoded audio, fonts, boot screen DOM, first showroom frames) -> text fades out
+   *   over 3 s while the title track starts -> black fades away and the title screen
+   *   settles into frame. Input stays blocked until the black is gone.
+   */
+  async _runBootSplash() {
+    const splash = document.getElementById('splash');
+    const ui = this.ui;
+    const info = this._bootSplashInfo = { poppedAt: null, spinnerAt: null, fadeAt: null, revealAt: null, doneAt: null };
+    const mark = (key) => { info[key] = Math.round(performance.now()); };
+    if (!splash) {
+      ui.splashing = false;
+      this.audio.playTitleIntro();
+      return;
+    }
+    // Everything important: decoded audio, fonts, boot screen DOM and the first showroom frames.
+    const ready = Promise.all([
+      Promise.resolve(this.audio.preloadPromise).catch(() => {}),
+      this._fontsReady(),
+      this._waitBootFrames(4)
+    ]);
+    // Let the black layer paint before the names pop up.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    splash.classList.add('popped');
+    mark('poppedAt');
+    // Names stay up for 2 seconds, then the loading wheel fades in at the bottom right.
+    await this._wait(2000);
+    splash.classList.add('spinner');
+    mark('spinnerAt');
+    // Keep the wheel up until all preloading has finished, and for a short beat so it registers.
+    await ready;
+    const beat = 520 - (performance.now() - info.spinnerAt);
+    if (beat > 0) await this._wait(beat);
+    // Text fades out over 3 seconds; the first title track starts right as the fade begins.
+    splash.classList.add('fading');
+    mark('fadeAt');
+    this.audio.playTitleIntro();
+    await this._wait(3000);
+    // Text is gone: fade the black away while the title screen settles into frame.
+    mark('revealAt');
+    ui.revealBoot();
+    splash.classList.add('revealing');
+    await this._wait(1400);
+    splash.remove();
+    ui.splashing = false;
+    mark('doneAt');
+  }
 
   /**
    * Enter a top-level room with the VANTAGE transition:
@@ -226,7 +305,7 @@ class Game {
   }
 
   enterGame() {
-    if (this.starting || this._transitioning) return;
+    if (this.starting || this._transitioning || this.ui.splashing) return;
     this.audio.unlock();
     this.input.setPhase('menu');
     const firstEntry = !this._mainVisited;
@@ -274,7 +353,7 @@ class Game {
   }
 
   handleMainMenu(key) {
-    if (this.starting || this._transitioning) return;
+    if (this.starting || this._transitioning || this.ui.splashing) return;
     this.audio.unlock();
     if (key === 'play') {
       this.audio.sfx('confirm');

@@ -86,6 +86,7 @@ export class UIManager {
     this.loading = false;
     this._creditsShown = null;
     this.transitioning = false;
+    this.splashing = false;
     this._transitionEl = null;
     this.remapping = null;
     this.resultOpen = false;
@@ -142,7 +143,7 @@ export class UIManager {
 
     this.root.addEventListener('click', (e) => this._onClick(e));
     this.root.addEventListener('pointerover', (e) => {
-      if (this.loading || this.transitioning || this.remapping) return;
+      if (this.loading || this.transitioning || this.splashing || this.remapping) return;
       const el = e.target.closest?.('[data-focus]');
       if (el && el.getClientRects().length) this.focus.focus(el, { sound: false, scroll: false });
     });
@@ -338,7 +339,7 @@ export class UIManager {
   // Input events
   // ---------------------------------------------------------------------------------------
   handleInput(events) {
-    if (this.loading || this.transitioning) return;
+    if (this.loading || this.transitioning || this.splashing) return;
     if (this.remapping) {
       for (const ev of events) if (ev.type === 'back') this._cancelRemap();
       return;
@@ -362,7 +363,7 @@ export class UIManager {
   }
 
   handleBack() {
-    if (this.loading || this.transitioning || this.remapping || this.hudActive) return;
+    if (this.loading || this.transitioning || this.splashing || this.remapping || this.hudActive) return;
     if (this.modalRoot.querySelector('.compare-layer.open')) { this.closeCompare(); return; }
     if (this.modalRoot.querySelector('.pause-layer.open')) { this.game.resumeFromPause(); return; }
     if (this.modalRoot.querySelector('.result-layer.open')) { this.game.returnToRaceParent('result'); return; }
@@ -373,7 +374,7 @@ export class UIManager {
   }
 
   _handleTab(dir) {
-    if (this.loading || this.transitioning || this.remapping || this.hudActive) return;
+    if (this.loading || this.transitioning || this.splashing || this.remapping || this.hudActive) return;
     if (this.modalRoot.querySelector('.modal-layer.open')) return;
     if (this.screen === 'missions') {
       const cats = ['all', ...CATEGORY_KEYS];
@@ -403,7 +404,7 @@ export class UIManager {
   }
 
   _onClick(e) {
-    if (this.loading || this.transitioning) return;
+    if (this.loading || this.transitioning || this.splashing) return;
     const el = e.target.closest?.('[data-action]');
     if (!el || el.hasAttribute('disabled')) return;
     e.preventDefault();
@@ -578,6 +579,12 @@ export class UIManager {
       </section>`;
     this._renderChrome();
     this.focus.refresh('boot:enter');
+  }
+
+  /** Called when the opening splash starts fading its black layer: settle the title into frame. */
+  revealBoot() {
+    const el = this.screenRoot?.querySelector('.boot-screen');
+    if (el) el.classList.add('reveal');
   }
 
   _mainMarkup() {
