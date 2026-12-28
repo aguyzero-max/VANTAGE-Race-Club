@@ -276,6 +276,15 @@ camera projection test: pressing right (keyboard, controller stick or touch) now
 car to screen right. The slider, wheel drag, mode chip and layout sizes were not tried in a
 browser after this change; check them on a real phone.
 
+Touch settings were checked on the live build with `?touch=1` in the preview browser at
+376×616: every row rendered its own controls (− / + buttons 48×44 px with a slider for
+ranges, ‹ / › steppers for choices, a switch for toggles). Tapping ‹ / › changed Render
+Resolution, Effects and Touch Steering; −, + and a slider drag changed Master Volume; the
+Anti-aliasing switch toggled ON / OFF; keyboard / controller navigation still adjusted the
+focused row. Controls replaced the keyboard rows with a Touch Steering choice and one
+KEYBOARD ONLY note. With `?touch=0` the desktop rows stayed unchanged (buttons, ‹ › hints,
+keyboard remap rows). Not checked on a real phone or in portrait-only browsers.
+
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the
 preview browser stretches timers, so rolls were observed in a few large steps instead of a
