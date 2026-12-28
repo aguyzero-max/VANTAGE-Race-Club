@@ -159,8 +159,10 @@ export class RaceManager {
 
     if (this.isMusic && this.musicTrack) {
       this.beatSync = new BeatSynchronizer(this.musicTrack, this.mission, this.audio);
-      // Scripted environmental show (building lights, city events, camera field of view).
-      this.show = new RallyShow(this.musicTrack, this.beatSync.measures);
+      // Scripted environmental show for the Metropolis night district (building lights, city events,
+      // camera field of view). The Fraud Layer track runs its own environment show without camera
+      // movement (src/world/fraudTheme.js + src/systems/FraudController.js).
+      this.show = this.trackDef?.theme === 'fraud' ? null : new RallyShow(this.musicTrack, this.beatSync.measures);
       // The clock starts at GO. Before that the HUD must show STANDBY, not the end of the song.
       this.beatState = null;
       this.showState = null;

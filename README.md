@@ -80,7 +80,7 @@ portrait works too.
   from +2.5° to +8°; at DESCENT the towers jolt back into place and the city turns red (sky,
   fog, lights, road lines); at OVERDRIVE the red towers pump on every quarter-note beat with
   stronger flashes; at REPRISE the city returns to normal with section-coloured lights.
-- **Missions**: 17 data-driven events across Time Attack, Drift, Speed, Precision, Endurance,
+- **Missions**: 19 data-driven events across Time Attack, Drift, Speed, Precision, Endurance,
   Music Rally, Class Series and Special. Each has eligibility rules, medals, rewards, unlock
   requirements and optional bonus objectives. Blocked events show every unmet requirement.
 - **Vehicles and Garage**: 14 original procedural cars in seven classes. VPI is a calculated
@@ -93,6 +93,86 @@ portrait works too.
 - **Presentation**: live 3D showroom on the boot, main menu and garage screens; animated
   track previews on the mission and Time Attack screens; a single shared WebGL renderer with
   HDR bloom, PMREM reflections, dynamic shadows and procedural track worlds.
+
+### Fraud Layer alternate track (exclusive to The Shattering Circle)
+
+The Music Rally mission **The Shattering Circle // Fraud Layer** (`music_rally_shattering_fraud_001`)
+is an exclusive alternate track for the same song. It uses the same supplied OGG and the
+same 179-measure beat grid, but races the new `fraud` circuit: a circular hotel corridor
+(160 m radius, 24 m wide, about 1005 m). The track has `exclusive: true`, so Time Attack,
+the leaderboards and every other event hide it; only this mission offers it (the mission
+card and briefing show an EXCLUSIVE badge).
+
+The Metropolis mission keeps its tower show. On the Fraud mission the Metropolis city show
+(`RallyShow`: tower waves, FOV boost, camera shake) is switched off. The Fraud environment
+runs its own show, and nothing in it moves the camera.
+
+Environments (all built in code from `src/world/fraudKit.js` and `src/world/fraudTheme.js`):
+
+- **Hotel ring** (always present): red damask carpet with gold trim, burgundy wallpaper,
+dark wood wainscot, coffered ceiling, 56 tall closed doors, 4 doorways that open into
+darkness, 12 swinging brass chandeliers with candle bulbs and crystal drops, wall sconces
+and red velvet curtains flanking the portals.
+- **Office pocket ring** (behind the outer wall): grey tile floor, drop ceiling with
+fluorescent panels, blue-grey walls, two rows of tall filing cabinets, 3 cubicle clusters
+(fabric partitions, desks, monitors, chairs), loose office chairs, a cold fluorescent light
+and 2 vending machines.
+- **Supermarket pocket ring** (behind the inner wall): cream diamond-tile floor, yellow tile
+wall, hanging fluorescent tubes, grocery shelf gondolas, 12 static freezers plus 6 animated
+freezers whose glass doors swing open, 2 checkout lanes, mannequins and empty carts.
+- **Portals**: 8 ornate door frames in the outer wall (to the office ring) and 4 in the inner
+wall (to the supermarket ring). At rest each pocket ring sits outside the hotel, so a doorway
+opens onto a room much larger than the door. Each frame holds a dark plane while closed and
+an additive glow that brightens with the beat once it opens.
+- **Loose objects and debris**: 6 mannequins, 8 office chairs and 4 carts orbit, fall and
+tumble through the corridor in PEAK CHAOS and the coda. A 30-piece debris pool (ceiling
+tiles, product boxes, carpet pieces) drops near the player on beats and accents.
+
+How it is driven: `src/systems/FraudShow.js` holds the phase table (measures, real times,
+tempo, dominant environment) and pure helpers (`fraudPhaseAt`, `fraudChaosSubAt`,
+`fraudDominantAt`). `src/systems/FraudController.js` turns the beat state (`measure`,
+`beatPhase`, `beatEvent`, `beatInMeasure`, `timeSignature`, `bpm`, `energy`,
+`adjustedSeconds`) into targets every frame: ring spin, pocket-ring scale (how far they
+slide through the corridor), the office ring flip, tilts, lifts, the warm hotel / cold
+fluorescent lighting mix, portal state, cubicle slams, freezer doors, prop slides, debris
+and tumbling furniture. Section and tempo markers are hard triggers; in the track preview
+the theme shows all three environments at once.
+
+Timed structural breakdown (0-based measures = bar − 1; times are the real positions in
+`theshatteringcircle.ogg`):
+
+| Phase | Bars | Measures | Time | Tempo | Hard trigger and environment |
+|---|---|---|---|---|---|
+| OPENING CHARADE | 1–24 | 0–23 | 0:00.00–0:53.33 | 180 | IGNITION 0:00, ORBIT 0:20, RETURN 0:33.33. Hotel ring only, turning slowly. Chandeliers sway unevenly with extra swing on the last pulse of every bar (the 15-pulse in 15/8). Carpet ripple grows. Some doors open into darkness. |
+| FIRST DEVELOPMENT | 25–45 | 24–44 | 0:53.33–1:42.67 | 180 | FRACTURE 0:53.33. Office portals flicker open with cold fluorescent light; inner portals to the supermarket open at 1:24.33. Vending machines slide in at 1:07.33; grocery shelves slide in at 1:24.33. The 13/8–15/8 run (bars 37–44, 1:24.33–1:42.67) drives bigger chandelier swings, portal pulses and long carpet ripples. |
+| SLOW COLLAPSE | 45–65 | 44–64 | 1:42.67–2:25.01 | 113 | DESCENT. Rotation nearly stops. Carpet sags and sways; office ceiling tiles and product boxes drop; freezers tilt and swing open; warm light dims while cold light mixes in. |
+| VIOLENT REASSEMBLY | 66–89 | 65–88 | 2:25.01–3:00.55 | 225 | OVERDRIVE. Everything snaps back: office and supermarket rings scale into the corridor and spin in opposite directions; cubicle clusters slam in on bar-end accents; light strobes warm/cold every quarter-note beat; debris flies. |
+| PEAK CHAOS / LAYER FRACTURE | 90–154 | 89–153 | 3:00.55–5:25.56 | 180, 113 in ECLIPSE | REPRISE 3:00.55, REFRACTURE 3:33.88, ECLIPSE 4:43.21. All three environments overlap. One dominates for 4 measures (and at each section marker) by lighting and ring scale before another crashes in. Rooms slide and lift. In ECLIPSE the office ring flips upside down (its ceiling becomes the floor) and motion slows. Mannequins, chairs and carts tumble. |
+| RETURN & RECAPITULATION | 155–177 | 154–176 | 5:25.56–5:59.43 | 225 | SHATTER. Every 4 measures the hotel ring tries to lock back into the opening shape and fails: the rings are thrown apart again with debris and a light crash. The office ring stays flipped. |
+| CODA / DISINTEGRATION LOOP | 178–179 | 177–178 | 5:59.43–6:03.43 | 180 to 90 | All three rings collapse inward to the centre and shatter (light flash, debris, rooms hidden), then reset into a more broken opening corridor: 4 chandeliers dark and tilted low, 10 doors missing, 1 outer portal left ajar, a ripple that will not settle. |
+
+Environment event timestamps inside the song (same measures as the Metropolis show cues:
+wave 1:24.33–1:42.67, jolt/red 1:42.67, pump 2:25.01–3:00.55):
+
+| Time | Bar / measure | Event |
+|---|---|---|
+| 0:00.00 | 1 / 0 | Hotel corridor starts; slow turn, chandelier sway, ripple begins |
+| 0:20.00 | 9 / 8 | ORBIT: ripple grows, chandeliers swing wider |
+| 0:33.33 | 17 / 16 | RETURN: opening loop repeats |
+| 0:53.33 | 25 / 24 | FRACTURE: hotel splits; first office portals flicker open |
+| 1:07.33 | 29 / 28 | Vending machines slide in and lock |
+| 1:17.00 | 33 / 32 | All office portals open |
+| 1:24.33 | 37 / 36 | 13/8 run: supermarket portals open, grocery shelves slide in, chandelier waves and carpet ripples |
+| 1:40.17 | 44 / 43 | 15/8 bar ends the build |
+| 1:42.67 | 45 / 44 | Collapse hit (same measure as the Metropolis jolt/red cue): rotation slows, carpet sags |
+| 1:43.33 | 46 / 45 | DESCENT 113 BPM: ceiling tiles drop, freezers tilt open |
+| 2:25.01 | 66 / 65 | OVERDRIVE 225 BPM: violent reassembly, cubicle slams, warm/cold strobe |
+| 3:00.55 | 90 / 89 | REPRISE: peak chaos begins, dominance switches every 4 measures |
+| 3:33.88 | 107 / 106 | REFRACTURE: office crashes in as dominant |
+| 4:43.21 | 135 / 134 | ECLIPSE (113 BPM from 4:43.88): gravity flips, motion slows |
+| 5:25.56 | 155 / 154 | SHATTER 225 BPM: return attempts to lock, and fail |
+| 5:59.43 | 178 / 177 | CODA 180 BPM: collapse inward and shatter |
+| 6:02.10 | 179 / 178 | Final held chord (90 BPM): reset to the more broken opening corridor |
 
 ## Audio system
 
@@ -198,6 +278,17 @@ the same quiet/loud pattern at 176–193 s (the soft single-note runs and the he
 Nobody has listened to it here: check by ear that beats land on the music, especially in
 the 225 BPM 13/8 passages. The audio rings out for about 18 s after bar 179; the rally
 ends at the last bar line (6:03.43) and the ring-out is cut when the results open.
+
+Fraud Layer alternate track: checked with a headless simulation of the built world against
+the real song clock (0 s to 364 s at 20 fps, 7,280 frames, no runtime errors): the 7 phases
+and the REPRISE / REFRACTURE / ECLIPSE sub-sections start on their exact grid times; portal
+opening, prop slides, cold/warm light mix, sag, freezer doors, debris, ring phase-in, spins,
+strobe, cubicle slams, dominance switches, gravity flip, tumbling furniture, inward collapse,
+reset and the broken opening state all occurred as listed above. The track preview build
+was also checked (all three environments shown at once). Not checked in a browser: the
+world has not been rendered, so the look, draw cost and frame rate on real hardware, the
+readability of the portals and the feel of the tumbling furniture still need one play
+through in a browser.
 
 `scripts/calibrate.mjs` is a developer sanity tool for checking track drivability. It is not
 part of the game.

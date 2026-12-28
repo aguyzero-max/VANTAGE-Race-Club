@@ -76,6 +76,20 @@ export const TRACK_THEMES = {
     pillar: 0x0d161f, railColor: 0xc2d4e2, railRoughness: 0.22,
     tunnel: 0x14222c, tunnelLight: 0x9ff0ff, stars: true,
     sun: null, bloom: 0.68
+  },
+  // Fraud Layer (alternate track exclusive to The Shattering Circle): warm decaying hotel ring,
+  // cold office / supermarket pocket rings. Main lights are re-tinted live by the Fraud controller.
+  fraud: {
+    skyTop: 0x030203, skyHorizon: 0x1c0c0c, skyBottom: 0x030202,
+    fogColor: 0x150b0b, fogNear: 60, fogFar: 430,
+    hemiSky: 0xffb78a, hemiGround: 0x1a0d0a, hemiIntensity: 0.95,
+    dirColor: 0xffc890, dirIntensity: 1.35, accent: 0xd0313f,
+    roadTint: 0xa8404a, roadMetalness: 0.1, roadRoughness: 0.88,
+    shoulder: 0x5c0f17, curbA: 0xe0b45a, curbB: 0x6a1019, line: 0xe6bf68,
+    terrain: 0x120a09, terrainHalf: 30, slopeWidth: 16, ground: 0x060404, groundY: -14,
+    pillar: 0x1c1210, railColor: 0xb08a48, railRoughness: 0.35,
+    tunnel: 0x1a0f0e, tunnelLight: 0xffc47a, stars: false,
+    sun: null, bloom: 0.42
   }
 };
 
@@ -594,10 +608,12 @@ export function buildTrackWorld(trackDef, options = {}) {
     },
     addWindowLight: (mat, hex, intensity = 0.92) => { city.windowMats.push({ mat, baseColor: new THREE.Color(hex), baseIntensity: intensity }); },
     addCityLight: (mat, hex, { baseOpacity = 0.85 } = {}) => { city.lightMats.push({ mat, baseColor: new THREE.Color(hex), baseOpacity }); },
+    env: { hemi, keyLight, keyTarget, fog, uniforms },
+    preview,
     rotators, avoid
   };
   const builder = THEME_BUILDERS[themeId];
-  if (builder) builder(ctx);
+  const scene = builder ? builder(ctx) : null;
 
   // Tunnels.
   const tunnels = [];
@@ -624,7 +640,7 @@ export function buildTrackWorld(trackDef, options = {}) {
   const locator = new TrackLocator(geo);
   const world = {
     group, geo, locator, track: trackDef, themeId, theme, center, skyMesh, fog, keyLight, keyTarget, hemi,
-    startGate, checkpoints, tunnels, pulseMats, sectionMats, updaters, rotators, city,
+    startGate, checkpoints, tunnels, pulseMats, sectionMats, updaters, rotators, city, scene,
     activeCheckpoint: -1,
     preview,
     update(dt, t, beatState = null, activeCheckpoint = -1, show = null) {
@@ -719,6 +735,8 @@ export function buildTrackWorld(trackDef, options = {}) {
         cp.material.emissiveIntensity = (active ? 2.6 : 0.55) + idle * 0.18 + boost;
         cp.material.emissive.set(active ? theme.accent : 0x244a5c);
       }
+      // Theme-level show controller (Fraud Layer track): moves rooms, portals, lights and debris.
+      if (scene && scene.update) scene.update(dt, t, beatState, preview);
     }
   };
   return world;

@@ -1028,3 +1028,6 @@ html.touch-ui .rally-panel ~ .drift-panel { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Exclusive option chip (Fraud Layer alternate track) */
+.excl-chip { font-size: 9px; font-weight: 800; letter-spacing: .1em; padding: 2px 6px; border: 1px solid var(--accent, #d0313f); color: var(--accent, #d0313f); border-radius: 2px; white-space: nowrap; }

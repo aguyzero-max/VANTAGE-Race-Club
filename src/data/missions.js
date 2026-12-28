@@ -168,6 +168,20 @@ export const MISSIONS = [
     medals: { bronze: 26000, silver: 36000, gold: 48000 },
     rewards: { bronze: 2400, silver: 5200, gold: 9000 }, vxp: 320, unlock: {}, featured: true,
     musicNote: 'Supplied soundtrack: public/audio/theshatteringcircle.ogg. Beat grid measured from the song MIDI: 179 measures, 0:00 to 6:03, 14 time signatures, 90 to 225 BPM.'
+  },
+  {
+    // Alternate track for The Shattering Circle: the Fraud Layer visualizer (hotel / office / supermarket).
+    // Exclusive option: the 'fraud' track is hidden from Time Attack and no other mission uses it.
+    id: 'music_rally_shattering_fraud_001', name: 'The Shattering Circle // Fraud Layer', category: 'music_rally', difficulty: 'expert',
+    description: 'Exclusive alternate track for The Shattering Circle. Race a circular hotel corridor whose doors open into pocket office floors and supermarket aisles. Rooms slide, rotate, flip and break on the song’s section and tempo markers; the camera stays calm while the Fraud layer tears itself apart.',
+    track: 'fraud', laps: 99, scoreType: 'musicScore',
+    audio: 'theshatteringcircle', bpm: 180, timeSignature: [15, 8], beatOffset: 0, rallyMeasures: 179,
+    exclusive: true, exclusiveTo: 'theshatteringcircle',
+    vehicleRestrictions: { classes: [] },
+    recommendedVPI: 500,
+    medals: { bronze: 26000, silver: 36000, gold: 48000 },
+    rewards: { bronze: 2400, silver: 5200, gold: 9000 }, vxp: 320, unlock: {}, featured: false,
+    musicNote: 'Same supplied soundtrack and beat grid as The Shattering Circle (179 measures, 0:00 to 6:03, 90 to 225 BPM). Scene events follow the section and tempo markers; see README for the timestamp table.'
   }
 ];
 

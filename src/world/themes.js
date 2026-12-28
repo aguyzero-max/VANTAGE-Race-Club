@@ -3,9 +3,11 @@ import {
   addBox, addBeamBetween, addBillboard, addPylons, scatterSpots, clearOfTrack,
   windowsTexture, makeCrowdTexture, makeGlowTexture
 } from './EnvironmentKit.js';
+import { buildFraudTheme } from './fraudTheme.js';
 
-// Each builder adds theme-specific scenery to the track world.
-// ctx: { group, geo, samples, N, width, half, rand, theme, accent, groundY, center, scatter, addPulse, addSection, addUpdater, addBuilding, addWindowLight, addCityLight }
+// Each builder adds theme-specific scenery to the track world. A builder may return a controller
+// with update(dt, t, beatState, preview) (the Fraud theme does).
+// ctx: { group, geo, samples, N, width, half, rand, theme, accent, groundY, center, scatter, addPulse, addSection, addUpdater, addBuilding, addWindowLight, addCityLight, env, preview }
 
 function billboardNear(ctx, idx, side, extra, opts) {
   const s = ctx.samples[((idx % ctx.N) + ctx.N) % ctx.N];
@@ -626,4 +628,11 @@ function future(ctx) {
   ctx.addUpdater((dt) => { orbit.rotation.z += dt * 0.018; orbit2.rotation.z -= dt * 0.022; });
 }
 
-export const THEME_BUILDERS = { metropolis, coastline, industrial, mountain, future };
+// --------------------------------------------------------------------------------------------
+// 6. FRAUD LAYER (alternate visualizer track exclusive to The Shattering Circle)
+// --------------------------------------------------------------------------------------------
+function fraud(ctx) {
+  return buildFraudTheme(ctx);
+}
+
+export const THEME_BUILDERS = { metropolis, coastline, industrial, mountain, future, fraud };

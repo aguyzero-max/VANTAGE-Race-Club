@@ -41,6 +41,8 @@ const SETTINGS_TABS = [
 
 // Touch steering controls: the player can switch between the centred slider (default), the
 // original ◀ ▶ buttons, and a draggable steering wheel. The choice is kept between sessions.
+// Tracks offered outside their exclusive mission (the Fraud Layer track is hidden from Time Attack).
+const SELECTABLE_TRACKS = TRACKS.filter((t) => !t.exclusive);
 const TOUCH_STEER_KEY = 'vantage-race-club.touchSteer.v1';
 const TOUCH_STEER_MODES = ['slider', 'buttons', 'wheel'];
 const TOUCH_WHEEL_MAX_RAD = (110 * Math.PI) / 180; // wheel rotation at full lock
@@ -406,8 +408,8 @@ export class UIManager {
       this._setGarageFilter(classes[idx]);
       this.game.audio.sfx('tab');
     } else if (this.screen === 'timeattack') {
-      const idx = (TRACKS.findIndex((t) => t.id === this.selectedTrackId) + dir + TRACKS.length) % TRACKS.length;
-      this.game.openTimeAttack(TRACKS[idx].id);
+      const idx = (SELECTABLE_TRACKS.findIndex((t) => t.id === this.selectedTrackId) + dir + SELECTABLE_TRACKS.length) % SELECTABLE_TRACKS.length;
+      this.game.openTimeAttack(SELECTABLE_TRACKS[idx].id);
       this.game.audio.sfx('tab');
     } else if (this.screen === 'records') {
       const idx = (RECORD_TABS.findIndex((t) => t.id === this.recordsTab) + dir + RECORD_TABS.length) % RECORD_TABS.length;
@@ -869,7 +871,7 @@ export class UIManager {
           ${categoryBadge(m.category)}
           <span class="mc-cat">${categoryLabel(m.category)}</span>
           ${diffPips(m.difficulty)}
-          <span class="mc-top-right">${locked ? '<span class="lock-chip">LOCKED</span>' : ''}${m.progress.rewardRank ? `<span class="done-chip">${medalDot(m.progress.bestMedal)} ${medalWord(m.progress.bestMedal)}</span>` : ''}</span>
+          <span class="mc-top-right">${m.exclusive ? '<span class="excl-chip">EXCLUSIVE</span>' : ''}${locked ? '<span class="lock-chip">LOCKED</span>' : ''}${m.progress.rewardRank ? `<span class="done-chip">${medalDot(m.progress.bestMedal)} ${medalWord(m.progress.bestMedal)}</span>` : ''}</span>
         </span>
         <strong class="mc-name">${escapeHTML(m.name)}</strong>
         <span class="mc-meta"><span>${escapeHTML(track.name)}</span><i></i><span>${escapeHTML(classText)}</span><i></i><span>${vpiText}</span></span>
@@ -972,6 +974,7 @@ export class UIManager {
             ? `<div class="notice"><b>Live audio:</b> the supplied song plays in sync with a beat grid measured from its MIDI file: ${musicStats.signatureCount} time signatures (${musicStats.sigChanges} changes) and tempo ${escapeHTML(musicStats.bpmLabel)} across ${musicStats.measures} bars. In x/8 bars one beat is an eighth note, in x/4 bars a quarter note, and the beat strip in the HUD follows every change.</div>`
             : '<div class="notice"><b>Live audio:</b> the supplied song is preloaded at boot and plays in sync with the beat grid.</div>'}
       </div>` : ''}
+      ${mission.exclusive ? '<div class="notice"><b>Exclusive visualizer track:</b> this Fraud Layer circuit exists only for The Shattering Circle. Every reaction comes from the hotel, office and supermarket environments moving, colliding and breaking with the music; the camera is left alone.</div>' : ''}
       <div class="brief-actions">
         <button class="btn primary ${eligibility.eligible ? '' : 'blocked'}" data-focus data-focus-key="brief:start" data-action="launch-mission" data-help="${eligibility.eligible ? 'Start this event with your selected vehicle.' : 'Entry blocked. Check the highlighted requirements, or change your vehicle in the garage.'}">
           <span>${startLabel}</span><span class="btn-arrow">→</span>
@@ -1349,7 +1352,7 @@ export class UIManager {
         </div>
         <div class="ta-layout">
           <div class="track-list scroll-area">
-            ${TRACKS.map((t) => {
+            ${SELECTABLE_TRACKS.map((t) => {
               const rec = mm.getTimeAttackRecord(t.id, view.classId);
               const m = mm.getTimeAttackMedals(t, view.classId);
               return `<button class="track-card ${t.id === track.id ? 'selected' : ''}" style="--accent:${t.accent}" data-focus data-focus-key="track:${t.id}" data-action="select-track" data-id="${t.id}" data-help="${escapeHTML(t.name)} — ${escapeHTML(t.description)}">
@@ -1427,7 +1430,7 @@ export class UIManager {
     const save = this.save;
     const mm = this.game.missionManager;
     if (this.recordsTab === 'bests') {
-      const recs = Object.values(save.records).filter((r) => r.kind === 'time_attack').sort((a, b) => TRACKS.findIndex((t) => t.id === a.trackId) - TRACKS.findIndex((t) => t.id === b.trackId) || a.classId.localeCompare(b.classId));
+      const recs = Object.values(save.records).filter((r) => r.kind === 'time_attack').sort((a, b) => SELECTABLE_TRACKS.findIndex((t) => t.id === a.trackId) - SELECTABLE_TRACKS.findIndex((t) => t.id === b.trackId) || a.classId.localeCompare(b.classId));
       if (!recs.length) return `<div class="empty-state"><span class="empty-mark">TA</span><h3>NO LAPS ON THE BOARD</h3><p>Set a clean Time Attack run and your best time, vehicle snapshot and ghost will be saved here.</p><button class="btn primary small" data-focus data-focus-key="empty:ta" data-action="records-empty-cta" data-target="timeattack">OPEN TIME ATTACK →</button></div>`;
       return `<table class="data-table"><thead><tr><th>Circuit</th><th>Class</th><th>Best time</th><th>Best lap</th><th>Medal</th><th>Vehicle</th><th>VPI</th><th>Date</th></tr></thead><tbody>${recs.map((r) => `<tr><td><b>${escapeHTML(r.trackName || TRACK_BY_ID[r.trackId]?.name || r.trackId)}</b></td><td>${escapeHTML(classLabel(r.classId).toUpperCase())}</td><td class="mono strong">${formatTime(r.timeMs)}</td><td class="mono">${formatTimeShort(r.bestLapMs)}</td><td>${medalDot(r.medal)} ${medalWord(r.medal)}</td><td>${escapeHTML(r.vehicleName)}</td><td><span class="tier-inline" style="--tier:${CONFIG.tiers.find((t) => t.id === r.tierId)?.color || '#fff'}">${r.tierId} · ${r.vpi}</span></td><td>${formatDate(r.date)}</td></tr>`).join('')}</tbody></table>`;
     }
@@ -1502,8 +1505,8 @@ export class UIManager {
 
   _cycleLeaderboard(field, dir) {
     if (field === 'track') {
-      const idx = TRACKS.findIndex((t) => t.id === this.lbTrackId);
-      this.lbTrackId = TRACKS[(idx + dir + TRACKS.length) % TRACKS.length].id;
+      const idx = SELECTABLE_TRACKS.findIndex((t) => t.id === this.lbTrackId);
+      this.lbTrackId = SELECTABLE_TRACKS[(idx + dir + SELECTABLE_TRACKS.length) % SELECTABLE_TRACKS.length].id;
     } else {
       const idx = VEHICLE_CLASSES.findIndex((c) => c.id === this.lbClassId);
       this.lbClassId = VEHICLE_CLASSES[(idx + dir + VEHICLE_CLASSES.length) % VEHICLE_CLASSES.length].id;

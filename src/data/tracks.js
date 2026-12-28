@@ -1,6 +1,12 @@
 // Track control points are [x, y, z] in metres. Each track is a closed Catmull-Rom loop.
 // Medal times are in milliseconds. Change them here; nothing is hardcoded in race code.
 
+// Evenly spaced points on a flat circle (used by the circular Fraud Layer track).
+const circlePoints = (radius, count) => Array.from({ length: count }, (_, k) => {
+  const a = (k / count) * Math.PI * 2;
+  return [Math.round(Math.sin(a) * radius * 100) / 100, 0, Math.round(Math.cos(a) * radius * 100) / 100];
+});
+
 export const TRACKS = [
   {
     id: 'metropolis',
@@ -98,6 +104,25 @@ export const TRACKS = [
     ],
     checkpoints: [0.16, 0.34, 0.52, 0.70, 0.86],
     tunnels: [[0.08, 0.16]]
+  },
+  {
+    // Alternate visualizer track, exclusive to The Shattering Circle Music Rally mission.
+    // `exclusive: true` keeps it out of Time Attack and every other event.
+    id: 'fraud',
+    name: 'Fraud Layer',
+    subtitle: 'Anomaly // The Shattering Circle',
+    theme: 'fraud',
+    accent: '#d0313f',
+    description: 'Alternate visualizer circuit exclusive to The Shattering Circle. A circular hotel corridor whose doors open onto pocket office floors and supermarket aisles. Rooms slide, rotate, flip and break in time with the song.',
+    width: 24,
+    laps: 2,
+    difficulty: 'expert',
+    atmosphere: 'Hotel / Office / Supermarket — pocket dimensions',
+    musicRally: false,
+    exclusive: true,
+    medals: { bronze: 95000, silver: 88000, gold: 83000 },
+    points: circlePoints(160, 24),
+    checkpoints: [0.17, 0.35, 0.53, 0.71, 0.87]
   }
 ];
 
