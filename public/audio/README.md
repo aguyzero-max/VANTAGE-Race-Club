@@ -1,8 +1,12 @@
 # Audio files
 
 Every file listed in `src/data/audio.js` (and the Music Rally entries in `src/data/music.js`)
-is fetched and decoded once at boot before the title or menu music starts. Menu playback is
-gapless because decoded buffers are scheduled back to back on the Web Audio clock.
+is fetched and decoded once at boot before the title or menu music starts. Menu tracks are
+scheduled on the Web Audio clock, and every hand-over between supplied tracks (track to track
+and loop wrap) overlaps the next track 0.12 s over the outgoing tail with an equal-power
+crossfade. The supplied files end with a short (about 10–15 ms) fade to silence, and the
+overlap hides that fade so no dip is audible at a seam (`MENU_SEAM` in
+`src/audio/AudioManager.js`).
 
 ## Supplied menu music (in `public/audio/menu/`)
 
@@ -14,15 +18,19 @@ gapless because decoded buffers are scheduled back to back on the Web Audio cloc
 
 Sequence rules (implemented in `AudioManager.js`):
 
-1. **Title screen**: `titleintro.ogg` loops forever. Browsers block sound until the first key
-   press or click; the loop starts on that first input and is already playing if the browser
-   allowed autoplay.
+1. **Title screen**: `titleintro.ogg` loops forever; each pass starts 0.12 s before the
+   previous pass ends, crossfading into it. Browsers block sound until the first key press or
+   click; the loop starts on that first input and is already playing if the browser allowed
+   autoplay.
 2. **First main-menu visit in a session**: pressing Enter lets the current `titleintro` pass
-   finish. `introtransistion.ogg` starts at the exact sample where it ends, and
-   `titlemain.ogg` starts at the exact sample where the transition ends. Then `titlemain` loops.
+   run to its hand-over boundary. `introtransistion.ogg` starts 0.12 s before that pass ends
+   (equal-power crossfade), and `titlemain.ogg` starts 0.12 s before the transition ends.
+   Then `titlemain` loops with the same 0.12 s overlap. A `titleintro` pass already queued
+   for the hand-over boundary is cancelled, so nothing doubles up.
 3. **Later main-menu visits**: `titlemain.ogg` starts directly; the intro sequence is not
    replayed. "First" means the first visit since the page was loaded, not the first visit ever.
-4. The intro chain is cancelled if the player leaves the main menu before `titlemain` begins.
+4. The intro chain is cancelled (with the room music fade-out) if the player leaves the main
+   menu before `titlemain` begins.
 
 A browser that refuses OGG Vorbis (for example older Safari) falls back to the procedural
 track. Check the browser console or the Credits screen for the current list.

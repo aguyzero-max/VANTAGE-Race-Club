@@ -15,6 +15,11 @@ const ENGINE_PROFILES = {
 
 const MIDI = (n) => 440 * Math.pow(2, (n - 69) / 12);
 
+// Seconds of equal-power overlap at every supplied-music hand-over (track to track and loop
+// wrap). Supplied tracks start at full level but fade to silence in their last 10-15 ms, so
+// abutting them leaves an audible dip; blending the next pass over the outgoing tail removes it.
+const MENU_SEAM = 0.12;
+
 export class AudioManager {
   constructor() {
     this.ctx = null;
@@ -49,6 +54,11 @@ export class AudioManager {
     this._synthGain = null;      // procedural music sub-bus (so it can fade independently of rally audio)
     this._menuGain = null;       // gain node for the current decoded menu chain
     this._menuSources = [];      // every scheduled source in the current chain
+    this._menuPasses = [];       // active and queued passes: { src, gain, start, end }
+    this._menuPlan = null;       // what the keeper schedules next: { phase, intro, trans, main, loop }
+    this._menuCursor = 0;        // start time (context clock) of the next pass
+    this._menuKeeper = null;     // timer that keeps upcoming passes queued ahead of the clock
+    this._menuFadeCurves = null; // cached equal-power fade curves
     this._titleIntroSource = null;
     this._titleLoopStart = 0;
     this._titleMainStart = 0;
@@ -457,15 +467,19 @@ export class AudioManager {
   }
 
   _hardStopMenuChain() {
-    const sources = this._menuSources;
+    if (this._menuKeeper) { clearInterval(this._menuKeeper); this._menuKeeper = null; }
+    this._menuPlan = null;
+    const passes = this._menuPasses;
     const gain = this._menuGain;
+    this._menuPasses = [];
     this._menuSources = [];
     this._menuGain = null;
     this._titleIntroSource = null;
     this._titleState = 'idle';
-    for (const s of sources) {
-      try { s.onended = null; s.stop(); } catch { /* ignore */ }
-      try { s.disconnect(); } catch { /* ignore */ }
+    for (const pass of passes) {
+      try { pass.src.onended = null; pass.src.stop(); } catch { /* ignore */ }
+      try { pass.src.disconnect(); } catch { /* ignore */ }
+      try { pass.gain.disconnect(); } catch { /* ignore */ }
     }
     if (gain) { try { gain.disconnect(); } catch { /* ignore */ } }
   }
@@ -491,23 +505,133 @@ export class AudioManager {
     } catch { /* ignore */ }
   }
 
+  // ---- Seam-free menu playback -----------------------------------------------------------
+  // Each track plays as a "pass" with an equal-power fade-in and fade-out of up to MENU_SEAM
+  // seconds. The next pass starts just before the previous one ends, so the outgoing tail
+  // (including the fade to silence in the file) blends under the incoming start. This applies
+  // to the title intro loop, intro -> transition -> main, the main theme loop and room loops.
+
+  _menuSeam(buffer) {
+    return Math.min(MENU_SEAM, Math.max(0.005, buffer.duration / 4));
+  }
+
+  _menuCurves() {
+    if (!this._menuFadeCurves) {
+      const n = 64;
+      const fin = new Float32Array(n);
+      const fout = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const a = (i / (n - 1)) * Math.PI / 2;
+        fin[i] = Math.sin(a);
+        fout[i] = Math.cos(a);
+      }
+      this._menuFadeCurves = { fin, fout };
+    }
+    return this._menuFadeCurves;
+  }
+
+  _startMenuKeeper() {
+    if (this._menuKeeper) return;
+    this._menuKeeper = setInterval(() => this._pumpMenu(), 200);
+  }
+
+  _pumpMenu() {
+    if (!this.ctx || !this._menuPlan) return;
+    // Keep a few passes queued. Passes queued beyond an early hand-off are cancelled there.
+    let guard = 0;
+    while (this._menuPlan && this._menuCursor < this.ctx.currentTime + 4.0 && guard++ < 6) {
+      if (!this._scheduleNextMenuPass()) break;
+    }
+  }
+
+  /** Queue one pass of `buffer` at the menu cursor with equal-power fades at both ends. */
+  _scheduleMenuPass(buffer, { fadeIn = null } = {}) {
+    const ctx = this.ctx;
+    const D = buffer.duration;
+    const fOut = this._menuSeam(buffer);
+    const fIn = Math.min(fadeIn == null ? fOut : fadeIn, Math.max(0.005, D - fOut - 0.01));
+    const start = this._menuCursor;
+    const outAt = start + D - fOut;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const { fin, fout } = this._menuCurves();
+    try {
+      gain.gain.setValueCurveAtTime(fin, start, fIn);
+      gain.gain.setValueAtTime(1, outAt);
+      gain.gain.setValueCurveAtTime(fout, outAt, fOut);
+    } catch { gain.gain.value = 1; }
+    src.connect(gain).connect(this._menuGain);
+    src.start(start, 0);
+    const pass = { src, gain, start, end: start + D };
+    src.onended = () => this._dropMenuPass(pass);
+    this._menuPasses.push(pass);
+    this._menuCursor = outAt;
+    return pass;
+  }
+
+  _scheduleNextMenuPass() {
+    const plan = this._menuPlan;
+    if (!plan) return false;
+    if (plan.phase === 'intro') {
+      if (plan.intro) { this._scheduleMenuPass(plan.intro); return true; }
+      plan.phase = plan.trans ? 'trans' : plan.main ? 'main' : 'done';
+    }
+    if (plan.phase === 'trans') {
+      plan.phase = 'main';
+      if (plan.trans) { this._scheduleMenuPass(plan.trans); return true; }
+    }
+    if (plan.phase === 'main') {
+      if (plan.main) { this._scheduleMenuPass(plan.main); return true; }
+      plan.phase = 'done';
+    }
+    if (plan.phase === 'loop') {
+      if (plan.loop) { this._scheduleMenuPass(plan.loop); return true; }
+      plan.phase = 'done';
+    }
+    this._menuPlan = null;
+    return false;
+  }
+
+  _dropMenuPass(pass) {
+    const i = this._menuPasses.indexOf(pass);
+    if (i >= 0) this._menuPasses.splice(i, 1);
+    try { pass.src.onended = null; } catch { /* ignore */ }
+    try { pass.src.disconnect(); } catch { /* ignore */ }
+    try { pass.gain.disconnect(); } catch { /* ignore */ }
+  }
+
+  /** Remove a queued pass before it starts (used when the intro hands off to the transition). */
+  _cancelMenuPass(pass) {
+    const i = this._menuPasses.indexOf(pass);
+    if (i >= 0) this._menuPasses.splice(i, 1);
+    try { pass.src.onended = null; } catch { /* ignore */ }
+    try {
+      pass.gain.gain.cancelScheduledValues(0);
+      pass.gain.gain.value = 0;
+    } catch { /* ignore */ }
+    try { pass.gain.disconnect(); } catch { /* ignore */ }
+    try { pass.src.stop(0); } catch { /* ignore */ }
+    try { pass.src.disconnect(); } catch { /* ignore */ }
+  }
+
   _startTitleIntroLoop({ resume = true } = {}) {
     const bufIntro = this.buffers.get('menu.titleintro');
     if (!bufIntro || !this.ctx) return false;
     const ctx = this.ctx;
-    const gain = this._newMenuChain();
+    this._newMenuChain();
     const when = ctx.currentTime + 0.06;
-    const src = ctx.createBufferSource();
-    src.buffer = bufIntro;
-    src.loop = true;
-    src.connect(gain);
-    src.start(when, 0);
-    this._menuSources.push(src);
-    this._titleIntroSource = src;
+    this._menuCursor = when;
     this._titleLoopStart = when;
+    this._menuPlan = { phase: 'intro', intro: bufIntro, trans: null, main: null, loop: null };
+    const first = this._scheduleMenuPass(bufIntro);
+    this._titleIntroSource = first.src;
     this._titleState = 'introLoop';
     this._chainInfo = null;
     this.music = { mode: 'title', source: 'audio', timer: null, track: 'menu.titleintro' };
+    this._startMenuKeeper();
+    this._pumpMenu();
     if (resume && ctx.state === 'suspended') {
       // Allowed when the visitor has used the site before. If the browser blocks it, the
       // first key press or click unlocks audio and this same loop starts from there.
@@ -528,80 +652,83 @@ export class AudioManager {
     const bufIntro = this.buffers.get('menu.titleintro');
     const trans = this.buffers.get('menu.introtransition');
     const main = this.buffers.get('menu.titlemain');
-    if (!bufIntro && !trans && !main) {
+    const hasTrans = !!(trans && trans.duration > 0);
+    if (!bufIntro && !hasTrans && !main) {
       this._hardStopMenuChain();
       this._hardStopSynth();
       this._titleState = 'idle';
       this.startMusic('menu');
       return;
     }
-    const introActive = this._titleState === 'introLoop' && !!this._titleIntroSource && !!this._menuGain;
+    const plan = this._menuPlan;
+    const introActive = this._titleState === 'introLoop' && !!this._menuGain && !!plan && plan.phase === 'intro' && !!plan.intro;
     if (introActive) {
-      if (!trans && !main) return; // intro only: keep looping
-      const D = bufIntro.duration;
-      const start = this._titleLoopStart;
-      let passEnd = start + Math.max(1, Math.floor((now - start) / D) + 1) * D;
-      if (passEnd - now < 0.06) passEnd += D;
-      if (bufIntro && trans) {
-        try { this._titleIntroSource.stop(passEnd); } catch { /* ignore */ }
-      } else if (bufIntro) {
-        try { this._titleIntroSource.stop(passEnd); } catch { /* ignore */ }
+      if (!hasTrans && !main) return; // intro only: keep looping
+      const spacing = plan.intro.duration - this._menuSeam(plan.intro);
+      // Hand-off boundary: the moment the last intro pass starts its fade-out, which is also
+      // where the next intro pass would have started. Pick the first boundary safely ahead.
+      const k = Math.max(1, Math.ceil((now + 0.08 - this._titleLoopStart) / spacing));
+      const handoff = this._titleLoopStart + k * spacing;
+      // Drop intro passes already queued at or after the hand-off. The transition pass queued
+      // at the hand-off time then crossfades with the last intro pass that is playing.
+      for (const pass of [...this._menuPasses]) {
+        if (pass.start >= handoff - 0.001) this._cancelMenuPass(pass);
       }
-      let cursor = passEnd;
-      const info = { introEnd: passEnd, transitionStart: null, transitionEnd: null, mainStart: null, loopIntro: true, fadeOutAt: passEnd };
-      if (trans && trans.duration > 0) {
-        const src = ctx.createBufferSource();
-        src.buffer = trans; src.connect(this._menuGain); src.start(cursor, 0);
-        this._menuSources.push(src);
-        info.transitionStart = cursor;
-        cursor += trans.duration;
-        info.transitionEnd = cursor;
-      }
-      if (main) {
-        const src = ctx.createBufferSource();
-        src.buffer = main; src.loop = true; src.connect(this._menuGain); src.start(cursor, 0);
-        this._menuSources.push(src);
-        info.mainStart = cursor;
+      this._menuCursor = handoff;
+      plan.trans = hasTrans ? trans : null;
+      plan.main = main || null;
+      plan.phase = hasTrans ? 'trans' : 'main';
+      const info = { introEnd: handoff, transitionStart: null, transitionEnd: null, mainStart: null, loopIntro: true, fadeOutAt: handoff };
+      if (hasTrans) {
+        info.transitionStart = handoff;
+        info.transitionEnd = handoff + trans.duration - this._menuSeam(trans);
+        if (main) info.mainStart = info.transitionEnd;
+      } else if (main) {
+        info.mainStart = handoff;
       }
       this._chainInfo = info;
       this._titleState = 'chaining';
       this.music = { mode: 'title', source: 'audio', timer: null, track: 'menusequence' };
+      this._startMenuKeeper();
+      this._pumpMenu();
       return;
     }
     // Title intro was not running: build one chain now.
     this._hardStopSynth();
-    const gain = this._newMenuChain();
+    this._newMenuChain();
     const when = now + 0.06;
-    let cursor = when;
+    this._menuCursor = when;
+    this._titleLoopStart = when;
     const info = { introEnd: null, transitionStart: null, transitionEnd: null, mainStart: null, loopIntro: false, fadeOutAt: null };
+    const fresh = { phase: 'done', intro: bufIntro || null, trans: hasTrans ? trans : null, main: main || null, loop: null };
+    this._menuPlan = fresh;
+    let cursor = when;
+    let firstBuf = null;
     if (bufIntro) {
-      const src = ctx.createBufferSource();
-      src.buffer = bufIntro;
-      src.loop = !(trans || main);
-      src.connect(gain); src.start(cursor, 0);
-      this._menuSources.push(src);
-      cursor += bufIntro.duration;
-      info.introEnd = cursor;
-      info.fadeOutAt = cursor;
+      firstBuf = bufIntro;
+      fresh.phase = hasTrans ? 'trans' : main ? 'main' : 'intro';
+      const edge = cursor + bufIntro.duration - this._menuSeam(bufIntro);
+      info.fadeOutAt = edge;
+      if (hasTrans || main) info.introEnd = edge;
+      cursor = edge;
     }
-    if (trans && trans.duration > 0) {
-      const src = ctx.createBufferSource();
-      src.buffer = trans; src.connect(gain); src.start(cursor, 0);
-      this._menuSources.push(src);
+    if (hasTrans) {
+      if (!firstBuf) { firstBuf = trans; fresh.phase = 'main'; }
       info.transitionStart = cursor;
-      cursor += trans.duration;
+      cursor += trans.duration - this._menuSeam(trans);
       info.transitionEnd = cursor;
     }
     if (main) {
-      const src = ctx.createBufferSource();
-      src.buffer = main; src.loop = true; src.connect(gain); src.start(cursor, 0);
-      this._menuSources.push(src);
+      if (!firstBuf) { firstBuf = main; fresh.phase = 'main'; }
       info.mainStart = cursor;
     }
+    const first = this._scheduleMenuPass(firstBuf);
+    this._titleIntroSource = firstBuf === bufIntro ? first.src : null;
     this._chainInfo = info;
-    this._titleState = (trans || main) ? 'chaining' : 'introLoop';
+    this._titleState = (hasTrans || main) ? 'chaining' : 'introLoop';
     this.music = { mode: 'title', source: 'audio', timer: null, track: 'menusequence' };
-    this._fadeInMenuGain(gain, 0.35, when);
+    this._startMenuKeeper();
+    this._pumpMenu();
   }
 
   _startTitleMainLoop() {
@@ -609,16 +736,18 @@ export class AudioManager {
     const main = this.buffers.get('menu.titlemain');
     if (!main) return false;
     this._hardStopSynth();
-    const gain = this._newMenuChain();
+    this._newMenuChain();
     const when = this.ctx.currentTime + 0.06;
-    this._fadeInMenuGain(gain, 0.35, when);
-    const src = this.ctx.createBufferSource();
-    src.buffer = main; src.loop = true; src.connect(gain); src.start(when, 0);
-    this._menuSources.push(src);
-    this._titleState = 'mainLoop';
+    this._menuCursor = when;
+    this._titleLoopStart = when;
     this._titleMainStart = when;
+    this._menuPlan = { phase: 'main', intro: null, trans: null, main, loop: null };
+    this._scheduleMenuPass(main, { fadeIn: Math.min(0.25, Math.max(0.02, main.duration / 4)) });
+    this._titleState = 'mainLoop';
     this._chainInfo = null;
     this.music = { mode: 'menu', source: 'audio', timer: null, track: 'menu.titlemain' };
+    this._startMenuKeeper();
+    this._pumpMenu();
     return true;
   }
 
@@ -641,7 +770,7 @@ export class AudioManager {
    */
   enterMainMenuMusic({ firstEntry = false } = {}) {
     const token = this._claimMusic();
-    const keepIntroLoop = this._titleState === 'introLoop' && !!this._titleIntroSource && !!this._menuGain;
+    const keepIntroLoop = this._titleState === 'introLoop' && !!this._menuGain && !!this._menuPlan && this._menuPlan.phase === 'intro' && !!this._menuPlan.intro;
     if (!keepIntroLoop) {
       this._hardStopSynth();
       this._hardStopMenuChain();
@@ -679,11 +808,15 @@ export class AudioManager {
       const gain = this._newMenuChain();
       const when = this.ctx.currentTime + 0.06;
       this._fadeInMenuGain(gain, fadeIn, when);
-      const src = this.ctx.createBufferSource();
-      src.buffer = buf; src.loop = true; src.connect(gain); src.start(when, 0);
-      this._menuSources.push(src);
+      this._menuCursor = when;
+      this._titleLoopStart = when;
+      this._menuPlan = { phase: 'loop', intro: null, trans: null, main: null, loop: buf };
+      this._scheduleMenuPass(buf);
       this._titleState = 'mainLoop';
+      this._chainInfo = null;
       this.music = { mode: 'menu', source: 'audio', timer: null, track: `room.${roomId}` };
+      this._startMenuKeeper();
+      this._pumpMenu();
       return true;
     }
     this.startMusic('menu');

@@ -60,9 +60,15 @@ standard gamepad map.
 All audio listed in `src/data/audio.js` is fetched and decoded once at boot.
 
 - **Title screen**: `titleintro.ogg` loops.
+- **Seam-free joins**: every supplied-music hand-over (title intro loop, intro → transition,
+  transition → main, main loop and room loops) overlaps the next track 0.12 s over the
+  outgoing tail with an equal-power crossfade. The supplied files end with a short fade to
+  silence; the overlap hides it, so there is no dip or hole at any track start or end.
 - **First main-menu visit in a session**: the current `titleintro` pass finishes, then
-  `introtransistion.ogg` and `titlemain.ogg` play back to back with no gaps, and `titlemain`
-  loops. Later visits to the main menu start `titlemain` directly.
+  `introtransistion.ogg` and `titlemain.ogg` play with that 0.12 s crossfade between them (the
+  chain starts 0.12 s before the pass boundary and each track starts 0.12 s before the
+  previous one ends), and `titlemain` loops. Later visits to the main menu start `titlemain`
+  directly.
 - **Room transitions**: going between the main menu and a major room (mission browser, Time
   Attack, garage, records, settings, credits) fades the screen and music out over 0.7 s,
   holds pure black for 1.0 s, shows a spinner in the bottom-right corner while the room is
@@ -97,8 +103,12 @@ See `public/audio/README.md` for exactly which files go where and how to add mor
 ## Verification notes
 
 Tested in a desktop Chromium browser: preload and decode of all three menu tracks and all 26
-mapped SFX names (23 unique supplied files, per-sound gains applied); the title loop; gapless
-scheduling of the intro → transition → main chain; the later-visit main theme; the full
+mapped SFX names (23 unique supplied files, per-sound gains applied); the title loop; the
+seam-free overlaps (music-bus output tapped during the title intro loop wrap, the
+intro → transition and the transition → main hand-offs: level stayed steady with no drop,
+where plain back-to-back playback showed a 20–27 dB hole for about 10 ms); cancellation of an
+already-queued intro pass when Enter is pressed just before a hand-over; the later-visit main
+theme; stopping the chain on a room transition; the full
 fade/black/spinner/fade-in room transition with majorEnter / majorBack stingers; return to
 main; Music Rally with a temporary test track in real-audio mode (start, pause, resume) and
 the missing-file beat-clock path; Time Attack race flow with the rewritten audio system
