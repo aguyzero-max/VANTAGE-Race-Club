@@ -5,7 +5,7 @@ import {
 } from './EnvironmentKit.js';
 
 // Each builder adds theme-specific scenery to the track world.
-// ctx: { group, geo, samples, N, width, half, rand, theme, accent, groundY, center, scatter, addPulse, addSection, addUpdater }
+// ctx: { group, geo, samples, N, width, half, rand, theme, accent, groundY, center, scatter, addPulse, addSection, addUpdater, addBuilding, addWindowLight, addCityLight }
 
 function billboardNear(ctx, idx, side, extra, opts) {
   const s = ctx.samples[((idx % ctx.N) + ctx.N) % ctx.N];
@@ -64,67 +64,86 @@ function metropolis(ctx) {
   const { group, geo, samples, N, rand, width, half, groundY, center, scatter } = ctx;
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);
   const windowPalette = ['#ffd28a', '#8fd4ff', '#ff8fbf', '#fff4dc', '#70ffe0'];
+  // The window glow uses a white-window map, so the emissive colour alone sets the light colour:
+  // in a Music Rally every tower's windows take the colour of the current section.
   const facadeMats = [11, 29, 47, 71].map((seed, i) => {
     const tex = windowsTexture(seed, windowPalette);
-    return new THREE.MeshStandardMaterial({
-      color: 0xffffff, map: tex, emissiveMap: tex,
-      emissive: i % 2 ? 0xbfe0ff : 0xffe6c8, emissiveIntensity: 0.92,
+    const glowTex = windowsTexture(seed, ['#ffffff']);
+    const baseEmissive = i % 2 ? 0xbfe0ff : 0xffe6c8;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, map: tex, emissiveMap: glowTex,
+      emissive: baseEmissive, emissiveIntensity: 0.92,
       metalness: 0.52, roughness: 0.36, envMapIntensity: 1.0
     });
+    ctx.addWindowLight(mat, baseEmissive, 0.92);
+    return mat;
   });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x070b12, metalness: 0.75, roughness: 0.35 });
   const neonColors = [0x3cc8ff, 0xff3b8d, 0xff9a3c, 0x7d6bff, 0xeaf5ff];
 
-  // Mid-rise towers that frame the road.
+  // Mid-rise towers that frame the road. Each tower is a group based at ground level, so the
+  // Music Rally show can lower and raise the whole tower (body, roof, antenna, beacon, strip).
   const spots = scatter(72, 24, 105, 13, { groundY, jitter: 12 });
   spots.forEach((p, i) => {
     const w = 12 + rand() * 15, d = 12 + rand() * 16;
     if (!clearOfTrack(geo, p.x, p.z, Math.hypot(w, d) * 0.52, 3)) return;
     const h = 28 + rand() * 98;
     const mat = facadeMats[i % facadeMats.length];
+    const tower = new THREE.Group();
+    tower.position.set(p.x, groundY, p.z);
+    tower.rotation.y = p.sample.heading + (rand() - 0.5) * 0.25;
+    group.add(tower);
     const b = new THREE.Mesh(boxGeo, mat);
-    b.position.set(p.x, groundY + h / 2 - 0.2, p.z);
+    b.position.set(0, h / 2 - 0.2, 0);
     b.scale.set(w, h, d);
-    b.rotation.y = p.sample.heading + (rand() - 0.5) * 0.25;
-    group.add(b);
+    tower.add(b);
     // Roof cap + antenna on some towers.
-    addBox(group, w * 0.92, 0.7, d * 0.92, roofMat, p.x, groundY + h + 0.15, p.z, b.rotation.y);
+    addBox(tower, w * 0.92, 0.7, d * 0.92, roofMat, 0, h + 0.15, 0);
     if (i % 3 === 0) {
-      addBox(group, 0.28, 7 + rand() * 8, 0.28, roofMat, p.x, groundY + h + 5, p.z);
+      addBox(tower, 0.28, 7 + rand() * 8, 0.28, roofMat, 0, h + 5, 0);
       const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3147, toneMapped: false });
       const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.34, 8, 8), beaconMat);
-      beacon.position.set(p.x, groundY + h + 9 + rand() * 4, p.z);
-      group.add(beacon);
+      beacon.position.set(0, h + 9 + rand() * 4, 0);
+      tower.add(beacon);
     }
-    // Occasional vertical neon corner strip.
+    // Occasional vertical neon corner strip; its colour follows the rally show.
     if (i % 2 === 0) {
       const col = neonColors[i % neonColors.length];
       const stripMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, toneMapped: false });
       const strip = new THREE.Mesh(boxGeo, stripMat);
       const sy = Math.min(h * 0.5, 34);
-      strip.position.set(p.x + Math.cos(b.rotation.y) * (w / 2 + 0.06), groundY + h * 0.64, p.z - Math.sin(b.rotation.y) * (w / 2 + 0.06));
+      strip.position.set(w / 2 + 0.06, h * 0.64, 0);
       strip.scale.set(0.34, sy, 0.34);
-      group.add(strip);
-      ctx.addPulse(stripMat, { kind: 'opacity', base: 0.78, gain: 0.22, gainScale: 0.5 });
+      tower.add(strip);
+      ctx.addCityLight(stripMat, col, { baseOpacity: 0.85 });
     }
+    ctx.addBuilding(tower, { height: h, x: p.x, z: p.z, baseY: groundY });
   });
 
-  // Distant megatowers silhouette.
+  // Distant megatowers silhouette, also based at ground level so they move with the show.
   for (let n = 0; n < 34; n++) {
     const a = rand() * Math.PI * 2;
     const r = 205 + rand() * 250;
     const x = center.x + Math.cos(a) * r, z = center.z + Math.sin(a) * r;
     if (!clearOfTrack(geo, x, z, 16, 4)) continue;
     const h = 90 + rand() * 170, w = 16 + rand() * 18, d = 16 + rand() * 18;
+    const tower = new THREE.Group();
+    tower.position.set(x, groundY, z);
+    tower.rotation.y = rand() * Math.PI;
+    group.add(tower);
     const b = new THREE.Mesh(boxGeo, facadeMats[n % facadeMats.length]);
-    b.position.set(x, groundY + h / 2, z); b.scale.set(w, h, d); b.rotation.y = rand() * Math.PI;
-    group.add(b);
-    addBox(group, w * 0.85, 1.2, d * 0.85, roofMat, x, groundY + h + 0.3, z, b.rotation.y);
+    b.position.set(0, h / 2, 0); b.scale.set(w, h, d);
+    tower.add(b);
+    addBox(tower, w * 0.85, 1.2, d * 0.85, roofMat, 0, h + 0.3, 0);
     if (n % 2 === 0) {
-      const strip = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({ color: neonColors[n % neonColors.length], toneMapped: false }));
-      strip.position.set(x, groundY + h * 0.72, z); strip.scale.set(0.5, h * 0.55, 0.5);
-      group.add(strip);
+      const col = neonColors[n % neonColors.length];
+      const stripMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9, toneMapped: false });
+      const strip = new THREE.Mesh(boxGeo, stripMat);
+      strip.position.set(0, h * 0.72, 0); strip.scale.set(0.5, h * 0.55, 0.5);
+      tower.add(strip);
+      ctx.addCityLight(stripMat, col, { baseOpacity: 0.9 });
     }
+    ctx.addBuilding(tower, { height: h, x, z, baseY: groundY });
   }
 
   // Neon roadside billboards.

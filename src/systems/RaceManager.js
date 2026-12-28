@@ -2,6 +2,7 @@ import { VehiclePhysics } from './VehiclePhysics.js';
 import { findStartTransform } from './TrackGeometry.js';
 import { GhostRecorder, GhostPlayback } from './GhostRecorder.js';
 import { BeatSynchronizer } from './BeatSynchronizer.js';
+import { RallyShow } from './RallyShow.js';
 import { CameraController } from './CameraController.js';
 import { MUSIC_BY_ID } from '../data/music.js';
 import { CONFIG } from '../data/config.js';
@@ -88,6 +89,8 @@ export class RaceManager {
     this.lastSectionName = null;
     this.beatState = null;
     this.beatSync = null;
+    this.show = null;
+    this.showState = null;
     this.summary = null;
     this.failReason = '';
     this.prevReset = false;
@@ -156,8 +159,11 @@ export class RaceManager {
 
     if (this.isMusic && this.musicTrack) {
       this.beatSync = new BeatSynchronizer(this.musicTrack, this.mission, this.audio);
+      // Scripted environmental show (building lights, city events, camera field of view).
+      this.show = new RallyShow(this.musicTrack, this.beatSync.measures);
       // The clock starts at GO. Before that the HUD must show STANDBY, not the end of the song.
       this.beatState = null;
+      this.showState = null;
       this.lastSectionName = null;
     }
 
@@ -211,6 +217,7 @@ export class RaceManager {
       if (this.musicMode === 'audio') this.audio.resumeRally();
       this.beatSync?.start();
       this.beatState = this.beatSync?.getState() || null;
+      this.showState = this.show ? this.show.update(this.beatState) : null;
       this.lastSectionName = this.beatState?.section?.name || null;
     }
     this.cb.onGo?.();
@@ -232,9 +239,9 @@ export class RaceManager {
         this._lastCountdownBeep = cdNumber;
         if (cdNumber >= 1 && cdNumber <= 3) this.audio.sfx('countdown');
       }
-      const info = { countdown01: clamp(1 - this.countdown / COUNTDOWN_SECONDS, 0, 1), drifting: false, offRoad: false, steer: 0 };
+      const info = { countdown01: clamp(1 - this.countdown / COUNTDOWN_SECONDS, 0, 1), drifting: false, offRoad: false, steer: 0, fovBoost: 0 };
       this.cameraCtrl.update(stepDt, this.physics, info);
-      this.view.setRaceState({ beatState: null, activeCheckpoint: 0 });
+      this.view.setRaceState({ beatState: null, activeCheckpoint: 0, show: null });
       this.audio.updateVehicle({ speedKmh: 0, rpm: 0.12, throttle: 0, brake: 0, speedRatio: 0, drifting: false, slip: 0 });
       this._emitHud();
       return;
@@ -280,6 +287,10 @@ export class RaceManager {
       if (this.isMusic && this.beatSync) {
         const bs = this.beatSync.update();
         this.beatState = bs;
+        if (this.show) {
+          this.showState = this.show.update(bs);
+          if (this.showState.shake > 0 && this.cameraCtrl) this.cameraCtrl.addShake(this.showState.shake);
+        }
         if (bs.beatEvent) {
           if (this.musicMode === 'beatClock') this.audio.sfx(bs.beatInMeasure === 0 ? 'beatAccent' : 'beat');
         }
@@ -306,12 +317,14 @@ export class RaceManager {
           countdown01: null,
           drifting: this.physics.driftActive,
           offRoad: this.physics.offRoad,
-          steer: this.physics.steer
+          steer: this.physics.steer,
+          fovBoost: this.showState?.fovBoost || 0
         };
         this.cameraCtrl.update(stepDt, this.physics, info);
         this.view.setRaceState({
           beatState: this.beatState,
-          activeCheckpoint: this.nextCpIndex < this.cpCount ? this.nextCpIndex : -1
+          activeCheckpoint: this.nextCpIndex < this.cpCount ? this.nextCpIndex : -1,
+          show: this.showState
         });
         this.audio.updateVehicle({
           speedKmh: this.physics.speedKmh,

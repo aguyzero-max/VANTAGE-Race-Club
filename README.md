@@ -72,7 +72,14 @@ portrait works too.
   Her, ULTRAKILL Fraud OST) is supplied: 179 measures, 0:00–6:03, 14 time signatures with 63
   changes (15/8, 13/8, 14/8, 11/8, 7/8, 5/8, 6/8, 11/4, 9/4, 8/4, 6/4, 5/4, 4/4, 2/4) and
   tempo 90, 113, 180 and 225 BPM, in ten sections. TabloidJargonPress (133 BPM, 4/4, 40
-  measures, 72.18 s) is configured but its audio file is not supplied yet.
+  measures, 72.18 s) is configured but its audio file is not supplied yet. During any Music
+  Rally the tower windows and neon strips take the colour of the current section. A song can
+  add a scripted show (`show.cues` in `src/data/music.js`, run by `src/systems/RallyShow.js`);
+  for The Shattering Circle: bars 37–44 (1:24–1:43, the 13/8 and 14/8 run of FRACTURE) make
+  the towers sink and rise in slow waves and flash on the beat while the field of view lifts
+  from +2.5° to +8°; at DESCENT the towers jolt back into place and the city turns red (sky,
+  fog, lights, road lines); at OVERDRIVE the red towers pump on every quarter-note beat with
+  stronger flashes; at REPRISE the city returns to normal with section-coloured lights.
 - **Missions**: 17 data-driven events across Time Attack, Drift, Speed, Precision, Endurance,
   Music Rally, Class Series and Special. Each has eligibility rules, medals, rewards, unlock
   requirements and optional bonus objectives. Blocked events show every unmet requirement.

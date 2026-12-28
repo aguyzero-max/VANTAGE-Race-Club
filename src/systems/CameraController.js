@@ -87,7 +87,8 @@ export class CameraController {
       this.look.z += (lz - this.look.z) * lk;
     }
 
-    const targetFov = (g.fov || 64) + speedRatio * speedRatio * 9 + (info.drifting ? 1.4 : 0);
+    // info.fovBoost comes from the Music Rally show (for example the FRACTURE build in The Shattering Circle).
+    const targetFov = (g.fov || 64) + speedRatio * speedRatio * 9 + (info.drifting ? 1.4 : 0) + (info.fovBoost || 0);
     this.fov = damp(this.fov, targetFov, 3.4, dt);
 
     // Controlled shake: small high-speed buzz plus decaying collision kicks.

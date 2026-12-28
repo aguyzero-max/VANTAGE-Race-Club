@@ -360,6 +360,7 @@ export class WorldView {
     camera.position.set(10, 4, -8);
     this.race = { scene, world, car, ghost, camera };
     this.raceBeat = null;
+    this.raceShow = null;
     this.raceActiveCheckpoint = -1;
     this.mode = 'race';
     this._activate(scene, camera);
@@ -367,8 +368,9 @@ export class WorldView {
     return this.race;
   }
 
-  setRaceState({ beatState = null, activeCheckpoint = -1 } = {}) {
+  setRaceState({ beatState = null, activeCheckpoint = -1, show = null } = {}) {
     this.raceBeat = beatState;
+    this.raceShow = show;
     this.raceActiveCheckpoint = activeCheckpoint;
   }
 
@@ -383,7 +385,7 @@ export class WorldView {
       world.keyLight.position.copy(car.position).add(new THREE.Vector3(24, 34, 16));
       world.keyTarget.position.copy(car.position);
       world.skyMesh.position.copy(camera.position);
-      world.update(dt, t, this.raceBeat, this.raceActiveCheckpoint);
+      world.update(dt, t, this.raceBeat, this.raceActiveCheckpoint, this.raceShow);
     }
     if (this.scene && this.camera) {
       if (this.composer) this.composer.render();

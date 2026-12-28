@@ -144,6 +144,26 @@ export const MUSIC_TRACKS = [
       { name: 'ECLIPSE',    startMeasure: 134, accent: '#8f7bff', energy: 0.65 },
       { name: 'SHATTER',    startMeasure: 154, accent: '#f6c453', energy: 0.95 }
     ],
+    // Environmental show (see systems/RallyShow.js). Building lights follow the section colour
+    // for the whole song; these cues add the scripted city events. Measures are 0-based
+    // (bar = measure + 1).
+    show: {
+      red: '#ff1628',
+      cues: [
+        // Bars 37-44, 84.33 s - 102.67 s (about 1:24 to 1:43): the 13/8, 14/8 and 15/8 run
+        // inside FRACTURE that leads into DESCENT. Buildings sink and rise in slow waves and
+        // flash on the beat; the camera field of view lifts from +2.5 to +8 degrees.
+        { fromMeasure: 36, toMeasure: 44, wave: { depth: 0.52, period: 5.0, length: 250, ramp: 2.4 }, flash: 1.0, fov: { from: 2.5, to: 8 }, shakeBeat: 0.1 },
+        // DESCENT (bars 45-65, 102.67 s - 145.01 s): the towers jolt back into place with a hop
+        // and camera jolt, and the city turns red. The field of view settles back to normal.
+        { fromMeasure: 44, toMeasure: 65, red: 1, jolt: 900, fov: 0 },
+        // OVERDRIVE (bars 66-89, 145.01 s - 180.55 s): still red, towers pump hard on every
+        // quarter-note beat in a wave from the city centre, with stronger light flashes.
+        { fromMeasure: 65, toMeasure: 89, red: 1, pump: { depth: 0.62, spread: 1.6 }, flash: 1.3, shake: 0.55, shakeBeat: 0.08 }
+        // REPRISE (bar 90, 180.55 s) and the rest of the song have no cue: normal city,
+        // tower lights in the section colour.
+      ]
+    },
     defaultRallyMeasures: 179
   }
 ];

@@ -5,6 +5,16 @@ import {
   addBox, addBillboard, canvasTexture, makeAsphaltTexture, makeCheckerTexture, clearOfTrack, scatterSpots
 } from './EnvironmentKit.js';
 import { THEME_BUILDERS } from './themes.js';
+import { cityWaveDip, cityPumpDip, cityJoltLift } from '../systems/RallyShow.js';
+
+// Music Rally city show: red tint targets for building lights and the night environment.
+const RED_LIGHT = new THREE.Color(0xff1628);
+const _cityColor = new THREE.Color();
+const RED_ENV = {
+  skyTop: new THREE.Color(0x14020a), skyHorizon: new THREE.Color(0x9a0e1c), skyBottom: new THREE.Color(0x0f0105),
+  fog: new THREE.Color(0x36050b), hemiSky: new THREE.Color(0xff4d5c), hemiGround: new THREE.Color(0x1c0407),
+  dir: new THREE.Color(0xff6a6a), line: new THREE.Color(0xff3040)
+};
 
 export const TRACK_THEMES = {
   metropolis: {
@@ -567,6 +577,9 @@ export function buildTrackWorld(trackDef, options = {}) {
   const updaters = [];
   const rotators = [];
   const avoid = [];
+  // City registry, filled by theme builders with buildings (metropolis): movable towers,
+  // window glow materials and neon strip lights driven by the Music Rally show.
+  const city = { buildings: [], windowMats: [], lightMats: [], maxDist: 1, red: 0 };
   const ctx = {
     group, geo, samples, N, width, half, rand, theme: themeId, accent: theme.accent,
     groundY: theme.groundY, center,
@@ -574,6 +587,13 @@ export function buildTrackWorld(trackDef, options = {}) {
     addPulse: (mat, { kind = 'opacity', base = 0.8, gain = 0.25, gainScale = 1 } = {}) => { pulseMats.push({ mat, kind, base, gain, gainScale }); },
     addSection: (mat, hex) => { sectionMats.push({ mat, base: new THREE.Color(hex) }); },
     addUpdater: (fn) => { updaters.push(fn); },
+    addBuilding: (obj, info) => {
+      const dist = Math.hypot(info.x - center.x, info.z - center.z);
+      city.buildings.push({ obj, height: info.height, baseY: info.baseY ?? theme.groundY, x: info.x, z: info.z, dist, dip: 0 });
+      if (dist > city.maxDist) city.maxDist = dist;
+    },
+    addWindowLight: (mat, hex, intensity = 0.92) => { city.windowMats.push({ mat, baseColor: new THREE.Color(hex), baseIntensity: intensity }); },
+    addCityLight: (mat, hex, { baseOpacity = 0.85 } = {}) => { city.lightMats.push({ mat, baseColor: new THREE.Color(hex), baseOpacity }); },
     rotators, avoid
   };
   const builder = THEME_BUILDERS[themeId];
@@ -594,17 +614,25 @@ export function buildTrackWorld(trackDef, options = {}) {
   startGlow.position.set(s0.pos.x, s0.pos.y + 0.065, s0.pos.z);
   group.add(startGlow);
 
+  // Base colours for the red-city tint and the building-light show.
+  const envBase = {
+    skyTop: uniforms.top.value.clone(), skyHorizon: uniforms.horizon.value.clone(), skyBottom: uniforms.bottom.value.clone(),
+    fog: fog.color.clone(), hemiSky: hemi.color.clone(), hemiGround: hemi.groundColor.clone(), dir: keyLight.color.clone(),
+    line: lineMat.color.clone(), startGlow: startGlow.material.color.clone()
+  };
+
   const locator = new TrackLocator(geo);
   const world = {
     group, geo, locator, track: trackDef, themeId, theme, center, skyMesh, fog, keyLight, keyTarget, hemi,
-    startGate, checkpoints, tunnels, pulseMats, sectionMats, updaters, rotators,
+    startGate, checkpoints, tunnels, pulseMats, sectionMats, updaters, rotators, city,
     activeCheckpoint: -1,
     preview,
-    update(dt, t, beatState = null, activeCheckpoint = -1) {
+    update(dt, t, beatState = null, activeCheckpoint = -1, show = null) {
       for (const fn of updaters) fn(dt, t, beatState);
       for (const r of rotators) r.obj.rotation[r.axis || 'y'] += dt * r.speed;
       const idle = 0.5 + 0.5 * Math.sin(t * 0.55);
-      const beatPulse = beatState ? Math.pow(1 - clamp(beatState.beatPhase, 0, 1), 2.2) * (beatState.energy ?? 0.75) : 0;
+      const beatPhase = beatState ? clamp(beatState.beatPhase, 0, 1) : 1;
+      const beatPulse = beatState ? Math.pow(1 - beatPhase, 2.2) * (beatState.energy ?? 0.75) : 0;
       for (const item of pulseMats) {
         const p = item.base + idle * item.gain * 0.12 * item.gainScale + beatPulse * item.gain * item.gainScale;
         if (item.kind === 'dim') {
@@ -616,11 +644,74 @@ export function buildTrackWorld(trackDef, options = {}) {
           item.mat.opacity = clamp(p, 0, 1);
         }
       }
-      if (beatState?.accent) {
-        for (const s of sectionMats) s.mat.color.set(beatState.accent);
-      } else {
-        for (const s of sectionMats) s.mat.color.copy(s.base);
+
+      // ---- Music Rally show: section colour lights, red city, tower waves / pumps / jolts ----
+      const accent = beatState?.accent || null;
+      const targetRed = show && show.red ? clamp(show.red, 0, 1) : 0;
+      // Red rolls in quickly and drains more slowly (for example on REPRISE).
+      const redRate = targetRed > city.red ? 3.2 : 1.6;
+      city.red += (targetRed - city.red) * (1 - Math.exp(-redRate * Math.max(0, dt)));
+      const red = city.red;
+      if (accent) _cityColor.set(accent); else _cityColor.set(theme.accent);
+      if (red > 0.001) _cityColor.lerp(RED_LIGHT, red);
+      const flash = show && show.flash ? show.flash * Math.pow(1 - beatPhase, 2.0) : 0;
+      const followSection = !!accent || red > 0.001;
+      for (const wl of city.windowMats) {
+        if (followSection) {
+          wl.mat.emissive.copy(_cityColor);
+          wl.mat.emissiveIntensity = wl.baseIntensity * (1 + 0.22 * red + flash * 2.1);
+        } else {
+          wl.mat.emissive.copy(wl.baseColor);
+          wl.mat.emissiveIntensity = wl.baseIntensity;
+        }
       }
+      for (const cl of city.lightMats) {
+        if (followSection) {
+          cl.mat.color.copy(_cityColor);
+          cl.mat.opacity = clamp(cl.baseOpacity * (0.86 + idle * 0.14 + flash * 0.5), 0, 1);
+        } else {
+          cl.mat.color.copy(cl.baseColor);
+          cl.mat.opacity = cl.baseOpacity;
+        }
+      }
+      for (const s of sectionMats) {
+        if (accent) s.mat.color.set(accent); else s.mat.color.copy(s.base);
+        if (red > 0.001) s.mat.color.lerp(RED_LIGHT, red);
+      }
+      // Night sky, fog, scene lights and road lines turn red with the city.
+      uniforms.top.value.copy(envBase.skyTop).lerp(RED_ENV.skyTop, red * 0.7);
+      uniforms.horizon.value.copy(envBase.skyHorizon).lerp(RED_ENV.skyHorizon, red * 0.85);
+      uniforms.bottom.value.copy(envBase.skyBottom).lerp(RED_ENV.skyBottom, red * 0.8);
+      fog.color.copy(envBase.fog).lerp(RED_ENV.fog, red * 0.8);
+      hemi.color.copy(envBase.hemiSky).lerp(RED_ENV.hemiSky, red * 0.7);
+      hemi.groundColor.copy(envBase.hemiGround).lerp(RED_ENV.hemiGround, red * 0.6);
+      keyLight.color.copy(envBase.dir).lerp(RED_ENV.dir, red * 0.65);
+      lineMat.color.copy(envBase.line).lerp(RED_ENV.line, red * 0.85);
+      startGlow.material.color.copy(envBase.startGlow).lerp(RED_ENV.line, red * 0.85);
+
+      // Tower motion: slow radial waves, beat-locked pumps, or the snap-back jolt.
+      if (city.buildings.length) {
+        const mode = show ? show.mode : 'normal';
+        const beatFloat = beatState ? (beatState.beatFloat || 0) : 0;
+        // Pumps hit on quarter notes: every written beat in x/4 metres, every second beat in x/8.
+        const pumpUnit = beatState && Array.isArray(beatState.timeSignature) && beatState.timeSignature[1] === 8 ? 0.5 : 1;
+        const quarterBeat = beatFloat * pumpUnit;
+        const jolt = show && show.jolt > 0 ? show.jolt : 0;
+        for (const b of city.buildings) {
+          let target = 0;
+          if (mode === 'wave' && show.wave) {
+            target = cityWaveDip(show.wave, show.sinceCue, b.dist, b.height);
+          } else if (mode === 'pump' && show.pump) {
+            target = cityPumpDip(show.pump, quarterBeat, b.dist, city.maxDist, b.height);
+          }
+          // Waves sink slowly; pumps and snap-backs move fast.
+          const rate = mode === 'wave' ? 3.0 : (mode === 'pump' ? 28 : 22);
+          b.dip += (target - b.dip) * (1 - Math.exp(-rate * Math.max(0, dt)));
+          const lift = cityJoltLift(jolt, b.height);
+          b.obj.position.y = b.baseY - b.dip + lift;
+        }
+      }
+
       for (let i = 0; i < checkpoints.length; i++) {
         const cp = checkpoints[i];
         const active = i === activeCheckpoint;
