@@ -38,9 +38,16 @@ standard gamepad map.
 
 - **Time Attack**: five circuits, countdown, laps, checkpoints, medals, personal bests,
   per-track/class records, a 20 Hz ghost that is replayed on retries, and live split delta.
-- **Music Rally**: data-driven songs with BPM, time signature, offset, optional BPM changes,
-  section markers and measure counts. The first mission is TabloidJargonPress at 133 BPM in
-  4/4, 40 measures (72.18 s).
+- **Music Rally**: data-driven songs. Each song has its own beat grid: a simple fixed-BPM,
+  fixed-time-signature description, or a full metrical `timeline` (one entry per BPM or
+  time-signature change, measured from the song's MIDI with `scripts/midi-timeline.mjs`).
+  One beat is the denominator note of the active signature (an eighth in x/8, a quarter in
+  x/4), a measure holds `numerator` beats, and the HUD beat strip, section labels, measure
+  bonuses and beat pulses all follow every change. **The Shattering Circle** (Heaven Pierce
+  Her, ULTRAKILL Fraud OST) is supplied: 179 measures, 0:00–6:03, 14 time signatures with 63
+  changes (15/8, 13/8, 14/8, 11/8, 7/8, 5/8, 6/8, 11/4, 9/4, 8/4, 6/4, 5/4, 4/4, 2/4) and
+  tempo 90, 113, 180 and 225 BPM, in ten sections. TabloidJargonPress (133 BPM, 4/4, 40
+  measures, 72.18 s) is configured but its audio file is not supplied yet.
 - **Missions**: 17 data-driven events across Time Attack, Drift, Speed, Precision, Endurance,
   Music Rally, Class Series and Special. Each has eligibility rules, medals, rewards, unlock
   requirements and optional bonus objectives. Blocked events show every unmet requirement.
@@ -98,8 +105,9 @@ See `public/audio/README.md` for exactly which files go where and how to add mor
 ## Current asset status
 
 - **Supplied and wired**: main menu music — `public/audio/menu/titleintro.ogg`,
-  `introtransistion.ogg`, `titlemain.ogg`; sound effects — all 23 files of the supplied pack
-  in `public/sfx/`.
+  `introtransistion.ogg`, `titlemain.ogg`; Music Rally song — `public/audio/theshatteringcircle.ogg`
+  for The Shattering Circle (9.2 MB OGG, 381.3 s, music ends at 363.43 s); sound effects —
+  all 23 files of the supplied pack in `public/sfx/`.
 - **Not supplied yet**: the Music Rally song TabloidJargonPress and room music for the other
   rooms. Music Rally shows a clear beat-clock fallback and HUD warning until the song is
   added; it never substitutes another song. Rooms without a track use the procedural fallback.
@@ -117,17 +125,31 @@ already-queued intro pass when Enter is pressed just before a hand-over; the lat
 theme; stopping the chain on a room transition; the full
 fade/black/spinner/fade-in room transition with majorEnter / majorBack stingers; return to
 main; Music Rally with a temporary test track in real-audio mode (start, pause, resume) and
-the missing-file beat-clock path; Time Attack race flow with the rewritten audio system
+the missing-file beat-clock path; The Shattering Circle in real-audio mode (preload and
+decode of the 381.3 s OGG, briefing: 90–225 BPM, 14 time signatures, 63 changes, 179
+measures, 06:03; live race: HUD beat strip 15 dots in 15/8, 13 in 13/8, 4 in 4/4, 5 in 5/4,
+section names, pulse 166.7 ms at 180 BPM x/8, 531 ms at 113 BPM 4/4, 133.3 ms at 225 BPM
+13/8, 666.7 ms in the final 90 BPM bar, and the Music Rally result screen); Time Attack race
+flow with the rewritten audio system
 (important → ghostIn → countdown → go → finish → crowd → reward tick); scroll ticks when
 focus moves scroll the garage list and tab strip; tick-by-tick rolling of the reward VXP,
 result credits probe, top-bar credit balance and garage VPI after an upgrade; and production
 build.
 
-Not verified here: real controller hardware, audible playback on a phone or Safari, supplied
-Music Rally audio, and the timing/feel of the rolling animations and scroll ticks in a
-non-throttled browser (the preview browser stretches timers, so rolls were observed in a
-few large steps instead of a smooth ease-out). Music room tracks were tested with a
-temporary buffer alias to confirm the per-room loop path.
+Not verified here: real controller hardware, audible playback on a phone or Safari, and the
+timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the
+preview browser stretches timers, so rolls were observed in a few large steps instead of a
+smooth ease-out). Music room tracks were tested with a temporary buffer alias to confirm
+the per-room loop path.
+
+The Shattering Circle beat grid comes from the supplied MIDI file (480 PPQ, 68 metrical
+events; the MIDI itself was unfolded from the score's repeats, and its bar count, tempo
+map and the audio length were checked against the OGG). Onset alignment was measured
+between the MIDI note onsets and the audio waveform: 0–10 ms lag in the opening 80 s and
+the same quiet/loud pattern at 176–193 s (the soft single-note runs and the held chords).
+Nobody has listened to it here: check by ear that beats land on the music, especially in
+the 225 BPM 13/8 passages. The audio rings out for about 18 s after bar 179; the rally
+ends at the last bar line (6:03.43) and the ring-out is cut when the results open.
 
 `scripts/calibrate.mjs` is a developer sanity tool for checking track drivability. It is not
 part of the game.

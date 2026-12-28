@@ -135,7 +135,7 @@ function metropolis(ctx) {
     ['ELECTRIC', 'CITY PERFORMANCE', '#8f7bff'],
     ['RACE CLUB', 'LIVE 3D SHOWROOM', '#3ce8ff'],
     ['24H', 'MOTORSPORT NEVER SLEEPS', '#ffb347'],
-    ['SYNC', 'MUSIC RALLY // 133 BPM', '#ff4fa3'],
+    ['SYNC', 'MUSIC RALLY // 90–225 BPM', '#ff4fa3'],
     ['VPI', 'PERFORMANCE INDEX', '#3ce8ff'],
     ['PULSE', 'ELEVATED HIGHWAY', '#7d8cff'],
     ['VANTAGE', 'SECTOR 01 // START', '#eaf5ff']

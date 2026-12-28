@@ -143,7 +143,7 @@ export class RaceManager {
     this.lastProgress = startLoc.progress;
     this.physics.position.z += 0.0;
 
-    this.recorder = new GhostRecorder({ maxSeconds: this.isMusic ? 360 : 600 });
+    this.recorder = new GhostRecorder({ maxSeconds: this.isMusic ? 380 : 600 });
     this.recorder.reset();
     this.cameraCtrl = new CameraController(this.camera, this.settings);
     this.cameraCtrl.start?.(this.physics);

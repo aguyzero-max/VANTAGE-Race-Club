@@ -157,6 +157,17 @@ export const MISSIONS = [
     medals: { bronze: 5500, silver: 7500, gold: 9500 },
     rewards: { bronze: 600, silver: 1400, gold: 3000 }, vxp: 140, unlock: {}, featured: true,
     musicNote: 'AUDIO ASSET MISSING — running on the live beat clock. Add public/audio/tabloidjargonpress.ogg (or .mp3) to enable the supplied soundtrack.'
+  },
+  {
+    id: 'music_rally_shattering_001', name: 'The Shattering Circle', category: 'music_rally', difficulty: 'expert',
+    description: 'Race the night district while The Shattering Circle (Heaven Pierce Her, ULTRAKILL Fraud OST) drives the light show through 14 time signatures and tempos from 90 to 225 BPM. Hold speed, collect checkpoints and build a Music Rally score before the final measure.',
+    track: 'metropolis', laps: 99, scoreType: 'musicScore',
+    audio: 'theshatteringcircle', bpm: 180, timeSignature: [15, 8], beatOffset: 0, rallyMeasures: 179,
+    vehicleRestrictions: { classes: [] },
+    recommendedVPI: 500,
+    medals: { bronze: 26000, silver: 36000, gold: 48000 },
+    rewards: { bronze: 2400, silver: 5200, gold: 9000 }, vxp: 320, unlock: {}, featured: true,
+    musicNote: 'Supplied soundtrack: public/audio/theshatteringcircle.ogg. Beat grid measured from the song MIDI: 179 measures, 0:00 to 6:03, 14 time signatures, 90 to 225 BPM.'
   }
 ];
 

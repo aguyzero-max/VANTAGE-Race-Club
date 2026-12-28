@@ -51,13 +51,28 @@ changes are needed once the mapping is added.
 ## Music Rally songs
 
 Add the file under `public/audio/` and list it in `src/data/music.js`. Preload checks each
-path in `files` in order. Current song:
+path in `files` in order. Current songs:
 
+- `theshatteringcircle` — **supplied**: `audio/theshatteringcircle.ogg` (9.2 MB, 381.34 s stereo
+  44.1 kHz OGG Vorbis; music runs 0:00–6:03.43, then an 18 s ring-out). Heaven Pierce Her,
+  ULTRAKILL Fraud OST. The beat grid is the `timeline` array in `src/data/music.js`: 68 lines
+  with playback time in seconds, quarter-note BPM and time signature at every change (179
+  measures, 14 signatures, 63 signature changes, tempo 90/113/180/225 BPM, final held chord
+  slows to 90 BPM). It was generated from the supplied MIDI file with
+  `node scripts/midi-timeline.mjs "song.mid"`. The audio starts on bar 1 at 0.000 s, so
+  `beatOffset` is 0. In x/8 metres one beat is an eighth note, in x/4 metres a quarter note;
+  the HUD beat strip is rebuilt at every signature change.
 - `tabloidjargonpress` — **not supplied yet**. Candidate paths:
   `audio/tabloidjargonpress.ogg`, then `audio/tabloidjargonpress.mp3`.
   The mission runs on the clearly labelled live beat clock until one of these files exists.
   Set `supplied: true` when the real file is in place so the briefing stops showing the
   missing-asset notice.
+
+To add a song with changing BPM or time signatures: put the MIDI file next to the audio,
+run `node scripts/midi-timeline.mjs <file.mid>`, and paste the printed lines into the song's
+`timeline` in `src/data/music.js`. Add the song id and the measure count to a mission in
+`src/data/missions.js` (`rallyMeasures`, `beatOffset`, `timeSignature`, `bpm`). A song with
+one fixed metre can keep using only `bpm` / `timeSignature` / `bpmChanges`.
 
 ## Sound effects (supplied, in `public/sfx/`)
 

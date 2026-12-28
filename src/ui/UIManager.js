@@ -8,6 +8,7 @@ import {
   upgradeCost, nextTier, PROFILE_KEYS, PROFILE_LABELS, VEHICLE_CLASSES as CLASSES
 } from '../systems/VehicleSystem.js';
 import { buildTrackGeometry } from '../systems/TrackGeometry.js';
+import { buildMetre } from '../systems/BeatSynchronizer.js';
 import {
   formatTime, formatTimeShort, formatScore, formatNumber, formatThreshold, formatDelta, formatDate,
   escapeHTML, clamp, deepClone
@@ -685,7 +686,7 @@ export class UIManager {
         <span class="mc-meta"><span>${escapeHTML(track.name)}</span><i></i><span>${escapeHTML(classText)}</span><i></i><span>${vpiText}</span></span>
         <span class="mc-bottom">
           <span class="mc-medals">${medalDot('bronze')} ${formatThreshold(m.medals.bronze, m.scoreType)}<span class="sep"></span>${medalDot('silver')} ${formatThreshold(m.medals.silver, m.scoreType)}<span class="sep"></span>${medalDot('gold')} ${formatThreshold(m.medals.gold, m.scoreType)}</span>
-          <span class="mc-best">${best ? `BEST ${best}` : (m.audio ? `${MUSIC_BY_ID[m.audio]?.bpm || '—'} BPM` : 'NO RECORD')}</span>
+          <span class="mc-best">${best ? `BEST ${best}` : (m.audio ? (MUSIC_BY_ID[m.audio]?.bpmLabel || `${MUSIC_BY_ID[m.audio]?.bpm || '—'} BPM`) : 'NO RECORD')}</span>
         </span>
       </button>`;
   }
@@ -701,12 +702,27 @@ export class UIManager {
       : req.maximumVPI != null ? `Up to ${req.maximumVPI}` : 'Any VPI';
     const music = mission.audio ? MUSIC_BY_ID[mission.audio] : null;
     const musicStats = music ? (() => {
-      const [num, den] = mission.timeSignature || music.timeSignature || [4, 4];
-      const beatMs = 60000 / (mission.bpm || music.bpm);
-      const measureMs = beatMs * num;
-      const measures = mission.rallyMeasures || music.defaultRallyMeasures;
-      const total = measureMs * measures;
-      return { num, den, beatMs, measureMs, measures, total, artist: music.title };
+      const metre = buildMetre(music, mission);
+      const m0 = metre.measures[0] || { pulses: 4, den: 4, bpm: mission.bpm || music.bpm || 120, startTime: 0, endTime: 0 };
+      const usesTimeline = Array.isArray(music.timeline) && music.timeline.length > 0;
+      let sigChanges = 0;
+      const sigs = new Set();
+      const bpms = [];
+      for (const m of metre.measures) if (!bpms.includes(m.bpm)) bpms.push(m.bpm);
+      bpms.sort((a, b) => a - b);
+      if (usesTimeline) {
+        for (let i = 0; i < music.timeline.length; i++) {
+          const s = music.timeline[i].sig.join('/');
+          sigs.add(s);
+          if (i && s !== music.timeline[i - 1].sig.join('/')) sigChanges++;
+        }
+      }
+      const bpmLabel = music.bpmLabel || (bpms.length > 1 ? `${bpms[0]}–${bpms[bpms.length - 1]} BPM` : `${bpms[0] || mission.bpm || music.bpm} BPM`);
+      return {
+        num: m0.pulses, den: m0.den, beatMs: (60 / m0.bpm) * (4 / m0.den) * 1000,
+        measureMs: (m0.endTime - m0.startTime) * 1000, measures: metre.measures.length, total: metre.duration * 1000,
+        artist: music.title, usesTimeline, signatureCount: sigs.size, sigChanges, bpmLabel
+      };
     })() : null;
     const unlockText = mission.unlock?.completedMissions ? `Complete ${mission.unlock.completedMissions} missions` : 'Open to all racers';
     const unmetClass = reasonKinds.has('class') || reasonKinds.has('vehicle');
@@ -749,14 +765,23 @@ export class UIManager {
       </div>
       ${music ? `
       <div class="music-box">
-        <div class="music-box-head"><span class="eyebrow">SOUNDTRACK // MUSIC RALLY</span><span class="bpm-badge">${mission.bpm || music.bpm} BPM</span></div>
+        <div class="music-box-head"><span class="eyebrow">SOUNDTRACK // MUSIC RALLY</span><span class="bpm-badge">${musicStats.bpmLabel}</span></div>
         <div class="music-stats">
+          ${musicStats.usesTimeline ? `
+          <div><small>TIME SIGNATURES</small><b>${musicStats.signatureCount}</b></div>
+          <div><small>SIG CHANGES</small><b>${musicStats.sigChanges}</b></div>
+          <div><small>MEASURES</small><b>${musicStats.measures}</b></div>
+          <div><small>RALLY LENGTH</small><b>${formatTime(musicStats.total).replace(/^00:/, '').split('.')[0]}</b></div>` : `
           <div><small>TIME SIGNATURE</small><b>${musicStats.num} / ${musicStats.den}</b></div>
           <div><small>BEAT</small><b>${musicStats.beatMs.toFixed(2)} ms</b></div>
           <div><small>MEASURE</small><b>${(musicStats.measureMs / 1000).toFixed(3)} s</b></div>
-          <div><small>RALLY LENGTH</small><b>${formatTime(musicStats.total).replace(/^00:/, '')}</b></div>
+          <div><small>RALLY LENGTH</small><b>${formatTime(musicStats.total).replace(/^00:/, '')}</b></div>`}
         </div>
-        <div class="notice warn"><b>Soundtrack not supplied yet?</b> Put the song at <code>public/audio/tabloidjargonpress.ogg</code> (or <code>.mp3</code>); it is preloaded at boot. Until then the rally runs on a live beat clock at the configured BPM and clearly labels this on the HUD.</div>
+        ${music.supplied === false
+          ? `<div class="notice warn"><b>Soundtrack not supplied yet?</b> Put the song at <code>public/${escapeHTML(music.files?.[0] || music.file || '')}</code> (or <code>.mp3</code>); it is preloaded at boot. Until then the rally runs on a live beat clock at the configured BPM and clearly labels this on the HUD.</div>`
+          : musicStats.usesTimeline
+            ? `<div class="notice"><b>Live audio:</b> the supplied song plays in sync with a beat grid measured from its MIDI file: ${musicStats.signatureCount} time signatures (${musicStats.sigChanges} changes) and tempo ${escapeHTML(musicStats.bpmLabel)} across ${musicStats.measures} bars. In x/8 bars one beat is an eighth note, in x/4 bars a quarter note, and the beat strip in the HUD follows every change.</div>`
+            : '<div class="notice"><b>Live audio:</b> the supplied song is preloaded at boot and plays in sync with the beat grid.</div>'}
       </div>` : ''}
       <div class="brief-actions">
         <button class="btn primary ${eligibility.eligible ? '' : 'blocked'}" data-focus data-focus-key="brief:start" data-action="launch-mission" data-help="${eligibility.eligible ? 'Start this event with your selected vehicle.' : 'Entry blocked. Check the highlighted requirements, or change your vehicle in the garage.'}">
@@ -1557,16 +1582,16 @@ export class UIManager {
             </article>
             <article class="credit-card">
               <span class="eyebrow">MUSIC RALLY</span>
-              <h3>TabloidJargonPress // 133 BPM</h3>
-              <p>The Music Rally system is built around an expandable music database. Beat length, measure length, section markers and mission duration are calculated from BPM, time signature and playback position. The first mission is configured at 133 BPM in 4/4: one beat is about 451.13 ms and one measure is about 1.805 seconds.</p>
-              <p class="notice warn"><b>Asset status:</b> the supplied TabloidJargonPress audio file is not in this build yet. The mission runs on a clearly labelled live beat clock and switches to real audio when <code>public/audio/tabloidjargonpress.ogg</code> or <code>.mp3</code> is added; it preloads at boot.</p>
+              <h3>The Shattering Circle // 90–225 BPM</h3>
+              <p>The Music Rally system is built around an expandable music database. Every song carries its own metrical map. <b>The Shattering Circle</b> (Heaven Pierce Her, ULTRAKILL Fraud OST) plays 179 bars in 6:03 with 14 time signatures (15/8, 13/8, 14/8, 11/8, 7/8, 5/8, 6/8, 11/4, 9/4, 8/4, 6/4, 5/4, 4/4, 2/4), 63 time-signature changes and tempo at 90, 113, 180 and 225 BPM. The map was measured from the supplied MIDI file; one beat is the denominator note of the active signature, so the beat strip and section lights follow every change.</p>
+              <p><b>TabloidJargonPress</b> (133 BPM, 4/4, 40 measures, one beat about 451.13 ms and one measure about 1.805 s) is configured as the first mission. Its audio file is not in this build yet, so it runs on a clearly labelled live beat clock until <code>public/audio/tabloidjargonpress.ogg</code> or <code>.mp3</code> is added.</p>
             </article>
             <article class="credit-card">
               <span class="eyebrow">ASSET STATUS</span>
               <h3>Clear notes on what is generated</h3>
               <ul>
                 <li><b>Main menu music:</b> supplied titleintro, introtransistion and titlemain loops. First main-menu visit plays the one-time sequence; later visits play titlemain. Room tracks can be mapped per room; until then the procedural loop plays.</li>
-                <li><b>Music Rally soundtrack:</b> pending. Placeholder beat clock only; no substitute music is played in Music Rally.</li>
+                <li><b>Music Rally soundtrack:</b> <code>theshatteringcircle.ogg</code> for The Shattering Circle, preloaded at boot and synced to its MIDI-derived beat grid (179 measures, ten sections). TabloidJargonPress awaits its audio file and runs on the labelled beat clock; no substitute music is played.</li>
                 <li><b>Sound effects:</b> supplied pack of 23 files, preloaded at boot. Covers menu move, tab, confirm, back, negative, positive, major room enter/back, important enter, message, buy, unlock, rare unlock, achievement, finish/champion jingles, applause, crowd boo, ghost view and the scroll/ticker click. Engine, tire, countdown, go, checkpoint, collision and beat cues stay synthesised.</li>
                 <li><b>Ticker clicks:</b> the scroll click also plays for each item passed when a list scrolls to a new focus, and for each step when reward, credit or VPI numbers roll to their final value.</li>
                 <li><b>Other music:</b> race music and rooms without a supplied track are generated at runtime.</li>
@@ -1793,7 +1818,7 @@ export class UIManager {
         const pulse = Math.pow(1 - clamp(bs.beatPhase, 0, 1), 2.2) * (bs.energy ?? 0.75);
         rally.style.setProperty('--sec-accent', sec.accent || '#39c6ff');
         rally.style.setProperty('--beat', pulse.toFixed(3));
-        this._setHudText('hud-rally-mode', bs.mode === 'audio' ? 'LIVE AUDIO' : 'BEAT CLOCK');
+        this._setHudText('hud-rally-mode', `${bs.mode === 'audio' ? 'LIVE AUDIO' : 'BEAT CLOCK'} • ${bs.timeSignature[0]}/${bs.timeSignature[1]}`);
         this._setHudText('hud-rally-section', sec.name || 'RALLY');
         this._setHudText('hud-rally-measure', `MEASURE ${String(Math.max(0, bs.measure) + 1).padStart(2, '0')} / ${String(bs.totalMeasures).padStart(2, '0')}`);
         this._setHudText('hud-rally-score', formatScore(hud.musicScore));
@@ -1801,6 +1826,8 @@ export class UIManager {
         this._setHudText('hud-rally-left', `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`);
         const fill = clamp(bs.seconds / Math.max(0.1, bs.duration), 0, 1) * 100;
         if (this._hudCache.rallyFill !== fill.toFixed(1)) { this._hudCache.rallyFill = fill.toFixed(1); e['hud-rally-fill'].style.width = `${fill.toFixed(1)}%`; }
+        const beatsNow = Math.max(1, bs.beatsPerMeasure || this._beatEls.length);
+        if (this._beatEls.length !== beatsNow) this._setRallyBeats(beatsNow);
         const activeBeat = ((bs.beatInMeasure % this._beatEls.length) + this._beatEls.length) % this._beatEls.length;
         if (this._hudCache.beat !== activeBeat || this._hudCache.beatEvent !== bs.beatEvent) {
           this._hudCache.beat = activeBeat; this._hudCache.beatEvent = bs.beatEvent;
@@ -1824,6 +1851,16 @@ export class UIManager {
     // Minimap at ~30 fps.
     this._hudFrame = (this._hudFrame + 1) % 2;
     if (this._hudFrame === 0) this._drawMinimap(hud);
+  }
+
+  /** Rebuild the Music Rally beat strip for the current time signature (one cell per beat). */
+  _setRallyBeats(count) {
+    const wrap = this.hudEl?.['hud-rally-beats'];
+    if (!wrap) return;
+    wrap.innerHTML = Array.from({ length: count }, (_, i) => `<i class="${i === 0 ? 'downbeat' : ''}"></i>`).join('');
+    this._beatEls = Array.from(wrap.children);
+    this._hudCache.beat = -1;
+    this._hudCache.beatEvent = false;
   }
 
   _drawMinimap(hud) {
