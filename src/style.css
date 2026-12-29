@@ -1305,6 +1305,13 @@ html.touch-ui .rally-panel ~ .drift-panel { display: none; }
 .cs-prompt { display: inline-flex; align-items: center; gap: 8px; font-family: var(--body); font-size: 10px; font-weight: 700; letter-spacing: 0.24em; color: rgba(214, 228, 242, 0.62); text-transform: uppercase; animation: csPromptPulse 2.6s ease-in-out infinite; }
 .cs-prompt .cs-sep { width: 1px; height: 13px; background: rgba(170, 196, 222, 0.35); margin: 0 5px; display: inline-block; }
 @keyframes csPromptPulse { 50% { opacity: 0.34; } }
+/* Story preload indicator (bottom right, second half of the narration): a small spinner and a
+   quiet label until the track and the starting-line intro are ready. */
+.cs-preload { position: absolute; right: max(clamp(18px, 3.2vw, 42px), env(safe-area-inset-right)); bottom: max(clamp(18px, 3.2vw, 38px), env(safe-area-inset-bottom)); z-index: 3; display: inline-flex; align-items: center; gap: 10px; pointer-events: none; opacity: 0; transform: translateY(5px); transition: opacity 1.2s ease, transform 1.2s ease; }
+.cs-preload.on { opacity: 1; transform: none; }
+.cs-preload.ready { opacity: 0; transform: none; transition: opacity 0.7s ease; }
+.cs-preload-spin { width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.14); border-top-color: rgba(69, 232, 255, 0.85); border-right-color: rgba(69, 232, 255, 0.38); animation: rtSpin 0.9s linear infinite; }
+.cs-preload-text { font-family: var(--body); font-size: 9px; font-weight: 700; letter-spacing: 0.26em; text-transform: uppercase; color: rgba(214, 228, 242, 0.52); text-shadow: 0 1px 12px rgba(0, 0, 0, 0.8); }
 @media (max-height: 480px) {
   .cs-line { font-size: clamp(26px, 5.2vh, 40px); }
   .cutscene-advance { gap: 16px; padding: 8vh 6vw; }

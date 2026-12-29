@@ -98,6 +98,7 @@ class Game {
     this._framesRendered = 0;
     this._bootSplashInfo = null;
     this._menuShow = { phase: 'idle', timer: 0, p: 0, carId: null };
+    this._storyPreload = null;     // background build of the first event during the story cutscene
 
     this.saveManager = new SaveManager();
     this.audio = new AudioManager();
@@ -370,6 +371,7 @@ class Game {
 
   /** Stop any live run and clear race-only UI. Safe to call from every menu route. */
   _stopRace() {
+    this._storyPreload = null;
     if (this.race && this.race.state !== 'idle') this.race.abort();
     this.ui.hudRoot.innerHTML = '';
     this.ui.root.classList.remove('hud-wait');
@@ -428,10 +430,56 @@ class Game {
   }
 
   /**
-   * Last line of the story narration: cut the buildup immediately, then cut to the track and
-   * start the first event with the beat-locked intro (B-roll, countdown, GO, loop music).
+   * Story cutscene, second half: build the first event's track and starting-line intro in the
+   * background while the narration keeps playing, so the last Next can cut straight to the
+   * B-roll with no loading screen. Idempotent; returns the shared preload record.
    */
-  startFirstMissionCutscene() {
+  prepareStoryRace() {
+    if (this._storyPreload) return this._storyPreload;
+    const pre = this._storyPreload = { startedAt: performance.now(), readyAt: null, ready: false, failed: false, first: null, config: null, promise: null };
+    const first = this._firstMission();
+    pre.first = first;
+    if (!first) {
+      pre.failed = true;
+      pre.promise = Promise.resolve(pre);
+      return pre;
+    }
+    pre.config = {
+      type: 'mission', mission: first.mission, trackDef: first.trackDef, vehicleView: first.vehicleView,
+      missionId: first.mission.id, cutsceneIntro: true, firstMissionLoop: true, background: true
+    };
+    this.ui.showCutscenePreload();
+    pre.promise = (async () => {
+      try {
+        // Let the new line and the corner indicator paint before the build blocks the frame.
+        await this._wait(60);
+        // The intro cue and the loop come from the boot preload; wait for any decode still running.
+        await Promise.resolve(this.audio.preloadPromise).catch(() => {});
+        if (this._storyPreload !== pre) throw new Error('The story preload was cancelled.');
+        await this.race.start({ ...pre.config, callbacks: this._makeRaceCallbacks() });
+        if (this.race.state !== 'prepared' || this._storyPreload !== pre) throw new Error('The story race could not be prepared.');
+        // Compile the track materials now so the cut to the starting line does not stall.
+        this.view.warmupPreparedRace();
+        pre.ready = true;
+        pre.readyAt = performance.now();
+      } catch (err) {
+        pre.failed = true;
+        console.warn('[VANTAGE] Story preload failed; the loading screen will show instead.', err);
+        try { if (this._storyPreload === pre) this.race.abort(); } catch { /* ignore */ }
+      }
+      if (this._storyPreload === pre) this.ui.finishCutscenePreload();
+      return pre;
+    })();
+    return pre;
+  }
+
+  /**
+   * Last line of the story narration: the screen is fading to black. When the background
+   * preload is done, cut straight to the starting-line B-roll and start the beat-locked cue.
+   * If the preload is still running, hold on black until it finishes. If it failed, start the
+   * event the normal way with its loading screen.
+   */
+  async startFirstMissionCutscene() {
     if (this.starting) return;
     const first = this._firstMission();
     if (!first) {
@@ -442,12 +490,82 @@ class Game {
     const save = this.saveManager.data;
     save.story = { introDone: true }; // the cutscene plays once
     this.saveManager.flush();
-    this.audio.stopCutsceneBuildup(); // CutsceneIntroSTART replaces it as the camera cuts to the track
     this.ui.raceParent = { type: 'missions', category: first.mission.category, missionId: first.mission.id, trackId: null };
-    this._beginRace({
-      type: 'mission', mission: first.mission, trackDef: first.trackDef, vehicleView: first.vehicleView,
-      missionId: first.mission.id, cutsceneIntro: true, firstMissionLoop: true
-    });
+    this.starting = true;
+    const pre = this.prepareStoryRace();
+    try { await pre.promise; } catch { /* the preload records its own failure */ }
+    this.starting = false;
+    if (pre.ready && !pre.failed && pre.first && this.race?.state === 'prepared' && this._presentStoryRace(pre.first, pre.config)) return;
+    // Fallback: no usable preload, so use the normal start (loading screen, then the cue).
+    const config = pre.config
+      ? { ...pre.config, background: false }
+      : { type: 'mission', mission: first.mission, trackDef: first.trackDef, vehicleView: first.vehicleView, missionId: first.mission.id, cutsceneIntro: true, firstMissionLoop: true };
+    this._storyPreload = null;
+    this.ui.finishCutscenePreload();
+    this._beginRace(config);
+  }
+
+  /** Cut from the black story screen straight to the prepared starting-line B-roll (no loading). */
+  _presentStoryRace(first, config) {
+    if (this.starting) return false;
+    const race = this.race;
+    if (!race || race.state !== 'prepared') return false;
+    this.starting = true;
+    try {
+      this.ui.hideModals();
+      this.ui.hudRoot.innerHTML = '';
+      this.input.setPhase('menu');
+      // Cut the buildup and start the beat-locked cue as the scene switches to the starting line.
+      this.audio.stopMusic();
+      this.view.presentPreparedRace();
+      const cue = this.audio.startCutsceneIntro();
+      if (!race.beginPreparedCutsceneIntro(cue)) throw new Error('The story race was not ready.');
+      const { background, ...saved } = config;
+      this.lastRaceConfig = saved;
+      this.ui.finishCutscenePreload();
+      this.ui.showHud(this._raceHudInfo(saved, race));
+      this.input.setPhase('race');
+      this._storyPreload = null;
+      return true;
+    } catch (err) {
+      console.warn('[VANTAGE] The prepared story race could not be shown.', err);
+      try { race.abort(); } catch { /* ignore */ }
+      this.input.setPhase('menu');
+      return false;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  /** HUD data for a race that just started: shared by the loading-screen start and the story cut. */
+  _raceHudInfo(config, race) {
+    const { trackDef, mission } = config;
+    const isMusic = config.type === 'mission' && mission?.category === 'music_rally';
+    const ref = race.reference || {};
+    const eyebrow = isMusic
+      ? 'MUSIC RALLY // LIVE RHYTHM'
+      : config.type === 'time_attack'
+        ? 'TIME ATTACK // CLASS RECORD'
+        : `${(CONFIG.categories[mission.category]?.label || 'Event').toUpperCase()} // MISSION`;
+    const bs = race.beatSync;
+    const fallbackBeats = (mission?.timeSignature || race.musicTrack?.timeSignature || [4, 4])[0] || 4;
+    return {
+      geo: race.geo,
+      checkpoints: race.checkpoints,
+      trackDef,
+      vehicleView: race.vehicleView,
+      eventName: ref.eventName || trackDef.name,
+      subtitle: ref.subtitle || trackDef.subtitle,
+      eyebrow,
+      trackName: trackDef.name,
+      isMusic,
+      trackAccent: trackDef.accent,
+      beatsPerMeasure: bs?.beatsPerMeasure || fallbackBeats,
+      totalMeasures: bs?.totalMeasures || 0,
+      rallyDuration: bs?.duration || 0,
+      // Story intro race: keep the HUD hidden until the camera starts easing back to the car.
+      hudWait: !!config.cutsceneIntro
+    };
   }
 
   goMainAfterStory() {
@@ -776,33 +894,8 @@ class Game {
         const cue = this.audio.startCutsceneIntro();
         race.beginCutsceneIntro(cue);
       }
-      const bs = race.beatSync;
-      const ref = race.reference || {};
-      const eyebrow = isMusic
-        ? 'MUSIC RALLY // LIVE RHYTHM'
-        : config.type === 'time_attack'
-          ? 'TIME ATTACK // CLASS RECORD'
-          : `${(CONFIG.categories[mission.category]?.label || 'Event').toUpperCase()} // MISSION`;
-      const fallbackBeats = (mission?.timeSignature || race.musicTrack?.timeSignature || [4, 4])[0] || 4;
-
       this.ui.hideLoading();
-      this.ui.showHud({
-        geo: race.geo,
-        checkpoints: race.checkpoints,
-        trackDef,
-        vehicleView: race.vehicleView,
-        eventName: ref.eventName || trackDef.name,
-        subtitle: ref.subtitle || trackDef.subtitle,
-        eyebrow,
-        trackName: trackDef.name,
-        isMusic,
-        trackAccent: trackDef.accent,
-        beatsPerMeasure: bs?.beatsPerMeasure || fallbackBeats,
-        totalMeasures: bs?.totalMeasures || 0,
-        rallyDuration: bs?.duration || 0,
-        // Story intro race: keep the HUD hidden until the camera starts easing back to the car.
-        hudWait: isCine
-      });
+      this.ui.showHud(this._raceHudInfo(config, race));
       this.input.setPhase('race');
 
       if (isMusic && startResult?.musicMode !== 'audio') {

@@ -333,7 +333,7 @@ export class WorldView {
     p.world.update(dt, t, null, -1);
   }
 
-  prepareRace({ trackDef, vehicleView, ghostSamples, graphics }) {
+  prepareRace({ trackDef, vehicleView, ghostSamples, graphics, background = false }) {
     this._disposeActiveTrackScene();
     const theme = TRACK_THEMES[trackDef.theme] || TRACK_THEMES.metropolis;
     const g = graphics || this.graphics || { effects: 'high', shadows: 'high' };
@@ -358,14 +358,36 @@ export class WorldView {
     }
     const camera = new THREE.PerspectiveCamera(64, this.w / this.h, 0.08, 1900);
     camera.position.set(10, 4, -8);
-    this.race = { scene, world, car, ghost, camera };
+    this.race = { scene, world, car, ghost, camera, bloom: theme.bloom || 0.55 };
+    this.raceBeat = null;
+    this.raceShow = null;
+    this.raceActiveCheckpoint = -1;
+    // Background build (story preload): the race is ready but stays off screen until presentPreparedRace().
+    if (background) return this.race;
+    this.mode = 'race';
+    this._activate(scene, camera);
+    this._setBloom(this.race.bloom);
+    return this.race;
+  }
+
+  /** Show the race that prepareRace({ background: true }) built off screen. */
+  presentPreparedRace() {
+    const race = this.race;
+    if (!race) return false;
     this.raceBeat = null;
     this.raceShow = null;
     this.raceActiveCheckpoint = -1;
     this.mode = 'race';
-    this._activate(scene, camera);
-    this._setBloom(theme.bloom || 0.55);
-    return this.race;
+    this._activate(race.scene, race.camera);
+    this._setBloom(race.bloom);
+    return true;
+  }
+
+  /** Compile the off-screen race materials now, so the cut to it does not stall on shader work. */
+  warmupPreparedRace() {
+    const race = this.race;
+    if (!race || this.mode === 'race') return;
+    try { this.renderer.compile(race.scene, race.camera); } catch { /* ignore */ }
   }
 
   setRaceState({ beatState = null, activeCheckpoint = -1, show = null } = {}) {

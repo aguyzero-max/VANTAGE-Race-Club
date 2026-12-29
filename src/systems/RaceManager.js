@@ -79,6 +79,9 @@ export class RaceManager {
     // Story intro race: starting-grid B-roll before the countdown, with supplied 70 BPM music.
     this.cineIntro = !!config.cutsceneIntro;
     this.firstMissionLoop = !!config.firstMissionLoop && !this.isMusic;
+    // Story preload: build the race off screen while the narration cutscene is still playing.
+    // The race waits in state 'prepared' until beginPreparedCutsceneIntro() cuts to it.
+    const background = !!config.background && this.cineIntro;
     this.cine = null;
     this.checkpoints = this.trackDef.checkpoints || [];
     this.cpCount = this.checkpoints.length;
@@ -121,11 +124,14 @@ export class RaceManager {
     this.ghostPB = new GhostPlayback([]);
     this.ghostMesh = null;
 
-    this.audio.setVolumes(this.save.settings.audio);
-    this.audio.stopAllRaceAudio();
-    this.audio.stopMusic();
+    // A background build must not touch the cutscene music or any live race audio.
+    if (!background) {
+      this.audio.setVolumes(this.save.settings.audio);
+      this.audio.stopAllRaceAudio();
+      this.audio.stopMusic();
+    }
 
-    if (this.isMusic && this.musicTrack) {
+    if (this.isMusic && this.musicTrack && !background) {
       const res = await this.audio.startRally(this.musicTrack);
       this.musicMode = res.mode;
       this.musicWarning = res.error || '';
@@ -144,13 +150,14 @@ export class RaceManager {
     }
     this.previousGhost = new GhostPlayback(ghostSamples || []);
     this.ghostPB = this.previousGhost;
-    if (!this.previousGhost.empty) this.audio.sfx('ghostIn');
+    if (!this.previousGhost.empty && !background) this.audio.sfx('ghostIn');
 
     this.race = this.view.prepareRace({
       trackDef: this.trackDef,
       vehicleView: this.vehicleView,
       ghostSamples: this.previousGhost.empty ? null : ghostSamples,
-      graphics: this.save.settings.graphics
+      graphics: this.save.settings.graphics,
+      background
     });
     this.world = this.race.world;
     this.carMesh = this.race.car;
@@ -179,7 +186,8 @@ export class RaceManager {
 
     // Timing records for HUD comparison.
     this._computeReference();
-    if (this.type === 'mission') this.missionManager.recordAttempt(this.mission.id);
+    // A background build records the attempt when it is presented, not while the cutscene still plays.
+    if (this.type === 'mission' && !background) this.missionManager.recordAttempt(this.mission.id);
 
     if (this.isMusic && this.musicTrack) {
       this.beatSync = new BeatSynchronizer(this.musicTrack, this.mission, this.audio);
@@ -196,12 +204,18 @@ export class RaceManager {
     // Audio layers. The story intro race waits for its beat-locked cue (see beginCutsceneIntro).
     if (!this.isMusic && !this.cineIntro) this.audio.startMusic(this._raceMusicName());
     if (!this.cineIntro) this.audio.startEngine(this.vehicleView.base.engineAudio);
-    this.audio.updateAmbient(this.trackDef.theme, true);
+    if (!background) this.audio.updateAmbient(this.trackDef.theme, true);
 
     this._syncVisualImmediate();
     this.cameraCtrl.snap(this.physics);
     this.world.update(0, 0, null, 0);
     if (this.cineIntro) {
+      if (background) {
+        // Built off screen: beginPreparedCutsceneIntro() shows it and starts the cue.
+        this.cine = null;
+        this.state = 'prepared';
+        return { musicMode: this.musicMode, musicWarning: this.musicWarning };
+      }
       this.cine = { t0: performance.now(), duration: CUTSCENE_FALLBACK_SECONDS, ready: false, uiShown: false };
       this.state = 'cinematic';
       this.countdown = COUNTDOWN_SECONDS;
@@ -247,6 +261,22 @@ export class RaceManager {
       this._emitHud();
     }, Math.max(0, this.cine.t0 + duration * 1000 - performance.now()));
     this._emitHud();
+  }
+
+  /**
+   * Cut from a background-prepared story race (state 'prepared') to the starting line: records
+   * the attempt, enters the cinematic B-roll and starts the beat-locked cue on the given timing.
+   */
+  beginPreparedCutsceneIntro(timing = null) {
+    if (this.state !== 'prepared') return false;
+    if (this.type === 'mission' && this.mission) this.missionManager.recordAttempt(this.mission.id);
+    this.cine = { t0: performance.now(), duration: CUTSCENE_FALLBACK_SECONDS, ready: false, uiShown: false };
+    this.state = 'cinematic';
+    this.countdown = COUNTDOWN_SECONDS;
+    this._lastCountdownBeep = 4;
+    this._applyCineShot(CINE_SHOTS[0], 0);
+    this.beginCutsceneIntro(timing);
+    return true;
   }
 
   _clearGoTimer() {

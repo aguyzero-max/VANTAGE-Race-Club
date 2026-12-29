@@ -59,6 +59,9 @@ const CUTSCENE_LINES = [
 ];
 const CUTSCENE_FADE_IN_MS = 3200;    // slow fade from black into the dark-room car B-roll
 const CUTSCENE_FADE_BLACK_MS = 2600; // slow fade back to black under the last line
+// Second half of the narration: from this line on the first event's track and starting-line
+// intro are built in the background, with a small bottom-right indicator until they are ready.
+const CUTSCENE_PRELOAD_INDEX = Math.ceil(CUTSCENE_LINES.length / 2);
 
 const miniCache = new Map();
 function getMiniPath(trackId) {
@@ -891,9 +894,14 @@ export class UIManager {
           <span class="cs-line" id="cs-line"></span>
           <span class="cs-prompt" id="cs-prompt">${prompt}</span>
         </button>
+        <div class="cs-preload" id="cs-preload" aria-hidden="true">
+          <span class="cs-preload-spin"></span>
+          <span class="cs-preload-text">PREPARING TRACK</span>
+        </div>
       </section>`;
     this._csBackdrop = this.screenRoot.querySelector('.cs-backdrop');
     this._csLine = document.getElementById('cs-line');
+    this._csPreload = document.getElementById('cs-preload');
     this._renderCutsceneLine();
     this._renderChrome();
     this.focus.refresh('cutscene:next');
@@ -920,9 +928,28 @@ export class UIManager {
       return;
     }
     c.index++;
+    // Second half reached: build the first event in the background so the last Next cuts straight to it.
+    if (c.index === CUTSCENE_PRELOAD_INDEX) this.game.prepareStoryRace();
     if (c.index === 1) this._cutsceneFadeToScene();
     else if (c.index === CUTSCENE_LINES.length - 1) this._cutsceneFadeToBlack();
     this._renderCutsceneLine();
+  }
+
+  /** Bottom-right story indicator: fades in softly when the second half of the narration starts. */
+  showCutscenePreload() {
+    const el = this._csPreload;
+    if (!el || !el.isConnected) return;
+    el.classList.remove('ready');
+    void el.offsetWidth; // start the fade-in from hidden
+    el.classList.add('on');
+  }
+
+  /** The background preload finished (or failed): fade the indicator away. */
+  finishCutscenePreload() {
+    const el = this._csPreload;
+    if (!el) return;
+    el.classList.remove('on');
+    el.classList.add('ready');
   }
 
   _cutsceneFadeToScene() {

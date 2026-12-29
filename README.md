@@ -157,9 +157,16 @@ portrait works too.
   hasn't stopped you, hasn't it?", "That doesn't meant its gonna be easy, though.", "You have
   ranks to climb,", "People to beat,", "Races to win..." and "You are in...". Next on "You are
   in..." shows "But you have to fight to STAY in." while the room fades slowly back to black.
-  The last Next cuts the buildup and opens the first event (First Light, Metropolis, with the
-  chosen car) through the loading screen. `CutsceneIntroSTART.wav` starts as the track appears:
-  B-roll shots of the car on the starting line cut every 2 beats at 70 BPM for the first half
+  From "You have ranks to climb," (the second half of the narration) the first event is built
+  in the background while the lines keep coming: the track, the car on the starting line and
+  the intro cue are prepared off screen (the dark-room B-roll and the buildup music keep
+  playing), and a small spinner with the label PREPARING TRACK fades in at the bottom right,
+  then fades away when everything is ready. The last Next cuts the buildup and cuts straight
+  from black to the starting-line B-roll with no loading screen: `CutsceneIntroSTART.wav`
+  starts on the cut as the track appears. If the preload has not finished when the last Next
+  is pressed, the black screen is held until it is ready; if it failed, the event starts
+  through the normal loading screen instead. B-roll shots of the car on the starting line cut
+  every 2 beats at 70 BPM for the first half
   of the track; at half the camera faces the car head-on; it then eases back (ease in-out) in
   a crane move over the car to the normal driving camera while the HUD fades in. The usual
   3-2-1 countdown follows, GO lands on the last sample of `CutsceneIntroSTART.wav`, and
@@ -342,6 +349,23 @@ for several seconds, so the exact GO-to-last-sample timing and the feel of the c
 still need a check on real hardware with sound on. Not checked: phone/touch layout of the
 cutscene text, reduced-motion behaviour, and the case where an audio file fails to load (the
 fallback path is covered by code, not by a run).
+
+Story preload (checked on the dev build in the preview browser with a fresh save; the preview
+machine's slow first race frame is not a test of real-device smoothness): the background
+build starts on the sixth line ("You have ranks to climb,"), where the bottom-right indicator
+fades in (fully opaque in a screenshot) while the showroom stays the active scene, the race
+waits in state `prepared`, the buildup music keeps playing, the intro cue has not started and
+no attempt is recorded yet; the build took about 0.66 s on the preview machine and the
+indicator then faded out. The last Next showed no loading screen at all (never present in the
+dom): the race screen appeared in its cutscene state with the intro cue playing, the race loop
+queued, the HUD hidden for the reveal, the attempt recorded once, and the run went on to GO
+and running with the `cutscene.loop` music. With the preload deliberately slowed and Next
+pressed on the last line before it finished, the black screen held (indicator still up, buildup
+still on, no cue) and cut to the B-roll the moment the preload finished, again with no loading
+screen. With the background build forced to fail, the same Next fell back to the normal
+loading screen and started the cutscene race as before. Not checked on real hardware: how long
+the background build takes, the 60 ms paint gap before it starts, and whether the shader
+warm-up removes the first-frame stall on a real GPU.
 
 Tested in a desktop Chromium browser: preload and decode of all three menu tracks and all 26
 mapped SFX names (23 unique supplied files, per-sound gains applied); the title loop; the
