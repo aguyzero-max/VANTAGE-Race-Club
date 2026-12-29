@@ -14,17 +14,12 @@ import {
   escapeHTML, clamp, deepClone
 } from '../systems/utils.js';
 import { FocusManager } from './FocusManager.js';
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { BootScreen, MainMenu } from './MainMenu.jsx';
 
 const CATEGORY_KEYS = Object.keys(CONFIG.categories);
-const MENU_ITEMS = [
-  { key: 'play', label: 'PLAY', sub: 'Event browser', help: 'Open the mission browser and choose your next challenge.' },
-  { key: 'garage', label: 'GARAGE', sub: 'Cars, VPI, VXP, upgrades', help: 'Inspect, select, paint and upgrade your vehicles.' },
-  { key: 'timeattack', label: 'TIME ATTACK', sub: 'Chase the clock', help: 'Set a class record with live ghost comparison.' },
-  { key: 'musicrally', label: 'MUSIC RALLY', sub: 'Race the rhythm', help: 'Music-driven missions. TabloidJargonPress // 133 BPM.' },
-  { key: 'records', label: 'RECORDS', sub: 'Bests, medals, leaderboards', help: 'Review personal bests, medals, garage progress and local leaderboards.' },
-  { key: 'settings', label: 'SETTINGS', sub: 'Graphics, audio, gameplay, controls', help: 'Tune graphics, audio, driving feel and controls.' },
-  { key: 'credits', label: 'CREDITS', sub: 'About this production', help: 'Read about the game, technology and asset status.' }
-];
 const RECORD_TABS = [
   { id: 'bests', label: 'TIME ATTACK' },
   { id: 'missions', label: 'MISSIONS' },
@@ -123,6 +118,11 @@ export class UIManager {
     this._touchSteerDrag = null;
     this._lastTouchSteer = 0;
     this._touchRoot = null;
+    // React roots for the Motion-animated title and main-menu screens, and the bridges
+    // FocusManager / revealBoot() use to talk to them.
+    this._reactRoot = null;
+    this._mainFocusCb = null;
+    this._bootRevealFn = null;
 
     this.root = document.getElementById('ui');
     // On-screen touch controls: one entry per finger (pointerId) holding a [data-touch] button.
@@ -279,6 +279,8 @@ export class UIManager {
     }
     if (this.screen === 'settings' && this._isTouchUI()) text = 'Tap − or + to change a value. Drag a slider or tap a switch.';
     ctx.textContent = text;
+    // The React main menu follows keyboard / controller focus so its paint finish can respond.
+    if (this.screen === 'main' && this._mainFocusCb) this._mainFocusCb(el?.dataset?.focusKey || null);
     const adjust = el?.dataset?.navAdjust === '1';
     keys.innerHTML = adjust
       ? '<kbd>◀</kbd><kbd>▶</kbd> CHANGE <span class="sep"></span> <kbd>A</kbd> INCREASE <span class="sep"></span> <kbd>B</kbd> BACK'
@@ -748,6 +750,21 @@ export class UIManager {
   // ---------------------------------------------------------------------------------------
   // Boot + main menu
   // ---------------------------------------------------------------------------------------
+  /** Mount the React screen (BootScreen / MainMenu) on the screen root and commit it now. */
+  _mountReact(element) {
+    this._unmountReact();
+    const root = createRoot(this.screenRoot);
+    this._reactRoot = root;
+    flushSync(() => { root.render(element); });
+  }
+
+  _unmountReact() {
+    const root = this._reactRoot;
+    if (!root) return;
+    this._reactRoot = null;
+    try { root.unmount(); } catch (err) { console.warn('[VANTAGE] Screen unmount failed.', err); }
+  }
+
   showBoot() {
     this.hudActive = false;
     this._touchRoot = null;
@@ -756,63 +773,21 @@ export class UIManager {
     const save = this.save;
     const view = getVehicleView(save, save.selectedVehicle);
     const touchUI = document.documentElement.classList.contains('touch-ui');
-    const svg = [];
-    this.screenRoot.innerHTML = `
-      <section class="screen boot-screen active">
-        <div class="boot-veil"></div>
-        <div class="boot-content">
-          <div class="eyebrow">VANTAGE MOTORSPORT  //  SEASON 01</div>
-          <h1 class="boot-title"><span>VANTAGE</span><strong>RACE CLUB</strong></h1>
-          <p class="boot-tagline">Drive the line. Own the clock.</p>
-          <div class="boot-pillars">
-            <span>TIME ATTACK</span><span>MUSIC RALLY</span><span>VPI + VXP</span><span>7 VEHICLE CLASSES</span>
-          </div>
-          <button class="btn primary boot-enter" data-focus data-focus-key="boot:enter" data-action="enter" data-help="Enter the club. Audio starts after this press.">
-            <span>${touchUI ? 'TAP TO ENTER' : 'PRESS ENTER'}</span><small>${touchUI ? 'or press ENTER / controller A' : 'or controller A'}</small>
-          </button>
-          <div class="boot-note"><span class="pad-dot"></span> ${view ? `${escapeHTML(view.name)} is waiting in the showroom` : 'Showroom ready'}  //  ${touchUI ? 'Touch, keys or controller' : 'Controller-first'}</div>
-        </div>
-      </section>`;
+    this._mountReact(createElement(BootScreen, {
+      touchUI,
+      viewName: view ? view.name : null,
+      // Without the opening splash there is nothing to wait for, so show the title at once.
+      autoReveal: !document.getElementById('splash'),
+      revealListen: (fn) => { this._bootRevealFn = fn; return () => { if (this._bootRevealFn === fn) this._bootRevealFn = null; }; }
+    }));
     this._renderChrome();
     this.focus.refresh('boot:enter');
   }
 
   /** Called when the opening splash starts fading its black layer: settle the title into frame. */
   revealBoot() {
-    const el = this.screenRoot?.querySelector('.boot-screen');
-    if (el) el.classList.add('reveal');
-  }
-
-  _mainMarkup() {
-    const save = this.save;
-    const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
-    const profileLevel = getXPInfo(save.stats.totalVxp || 0);
-    const next = nextTier(view.vpi);
-    return `
-      <section class="screen main-screen active">
-        <div class="main-hero">
-          <div class="eyebrow">VANTAGE MOTORSPORT  //  SEASON 01</div>
-          <h1 class="hero-title"><span class="title-thin">VANTAGE</span><span class="title-bold">RACE CLUB</span></h1>
-          <p class="hero-copy">Drive the line. Own the clock.</p>
-          <nav class="menu-list" aria-label="Main menu">
-            ${MENU_ITEMS.map((it, i) => `
-              <button class="menu-item ${it.key === 'play' ? 'primary' : ''}" data-focus data-focus-key="main:${it.key}" data-action="menu" data-menu="${it.key}" data-help="${escapeHTML(it.help)}">
-                <span class="menu-num">${String(i + 1).padStart(2, '0')}</span>
-                <span class="menu-label">${it.label}</span>
-                <span class="menu-sub">${it.sub}</span>
-                <span class="menu-arrow">→</span>
-              </button>`).join('')}
-          </nav>
-        </div>
-        <aside class="main-feature glass" style="--tier:${view.tier.color}">
-          <div class="mf-head"><span class="eyebrow">CURRENT MACHINE</span><span class="mf-licence">LICENCE LV ${profileLevel.level}</span></div>
-          <div class="mf-name">${escapeHTML(view.name)}</div>
-          <div class="mf-row"><span>${view.classInfo.name.toUpperCase()} CLASS</span>${tierBadge(view.tier)}<b>VPI ${view.vpi}</b></div>
-          <div class="mf-bar"><i style="width:${view.xpInfo.progress * 100}%"></i></div>
-          <div class="mf-foot"><span>VXP LV ${view.xpInfo.level} — ${view.xpInfo.name.toUpperCase()}</span><span>${formatScore(save.credits)} CR</span></div>
-          <div class="mf-next">${next ? `${next.min - view.vpi} VPI TO TIER ${next.id}` : 'MAXIMUM PERFORMANCE TIER'}</div>
-        </aside>
-      </section>`;
+    if (this._bootRevealFn) this._bootRevealFn();
+    else this.screenRoot?.querySelector('.boot-screen')?.classList.add('reveal');
   }
 
   showMain() {
@@ -824,7 +799,24 @@ export class UIManager {
     const save = this.save;
     const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
     this.game.syncShowroom(view, 'menu');
-    this.screenRoot.innerHTML = this._mainMarkup();
+    const profileLevel = getXPInfo(save.stats.totalVxp || 0);
+    const next = nextTier(view.vpi);
+    const xpProgress = Math.max(0, Math.min(1, Number(view.xpInfo.progress) || 0));
+    this._mountReact(createElement(MainMenu, {
+      view: {
+        name: view.name,
+        className: view.classInfo.name,
+        tier: { id: view.tier.id, color: view.tier.color },
+        vpi: view.vpi,
+        xpProgress,
+        xpLevel: view.xpInfo.level,
+        xpName: view.xpInfo.name,
+        licenceLevel: profileLevel.level,
+        credits: formatScore(save.credits),
+        nextText: next ? `${next.min - view.vpi} VPI TO TIER ${next.id}` : 'MAXIMUM PERFORMANCE TIER'
+      },
+      focusListen: (cb) => { this._mainFocusCb = cb; return () => { if (this._mainFocusCb === cb) this._mainFocusCb = null; }; }
+    }));
     this._renderChrome();
     this.focus.refresh('main:play');
   }
@@ -1038,6 +1030,7 @@ export class UIManager {
     // Re-evaluate category list in case profile completion unlocks changed.
     const list = this._missionList();
     if (!list.some((m) => m.id === this.selectedMissionId)) this.selectedMissionId = list[0]?.id;
+    this._unmountReact();
     this.screenRoot.innerHTML = this._missionMarkup();
     this._renderChrome();
     this.game.syncMissionPreview();
@@ -1187,6 +1180,7 @@ export class UIManager {
     this.screen = 'garage';
     this.hudActive = false;
     this.hideModals();
+    this._unmountReact();
     this.screenRoot.innerHTML = `
       <section class="screen garage-screen active">
         <div class="screen-head compact">
@@ -1421,6 +1415,7 @@ export class UIManager {
     this.screen = 'timeattack';
     this.hideModals();
     this.prepareTimeAttackContext();
+    this._unmountReact();
     this.screenRoot.innerHTML = this._timeAttackMarkup();
     this._renderChrome();
     this.game.syncTrackPreview();
@@ -1489,6 +1484,7 @@ export class UIManager {
     this.screen = 'records';
     this.hideModals();
     const key = preferredKey || (preserve ? this.focus.captureKey() : null);
+    this._unmountReact();
     this.screenRoot.innerHTML = `
       <section class="screen records-screen active">
         <div class="screen-head compact">
@@ -1692,6 +1688,7 @@ export class UIManager {
     const key = preferredKey || (preserve ? this.focus.captureKey() : null);
     const rows = this._settingsRows(this.settingsTab);
     const tabIndex = SETTINGS_TABS.findIndex((t) => t.id === this.settingsTab);
+    this._unmountReact();
     this.screenRoot.innerHTML = `
       <section class="screen settings-screen active">
         <div class="screen-head compact">
@@ -1824,6 +1821,7 @@ export class UIManager {
     this.hudActive = false;
     this.screen = 'credits';
     this.hideModals();
+    this._unmountReact();
     this.screenRoot.innerHTML = `
       <section class="screen credits-screen active">
         <div class="screen-head compact">
@@ -2013,6 +2011,7 @@ export class UIManager {
       minZ = Math.min(minZ, s.pos.z); maxZ = Math.max(maxZ, s.pos.z);
     }
     this._mapInfo = { minX, maxX, minZ, maxZ, w: 240, h: 150, pad: 16 };
+    this._unmountReact();
     this.screenRoot.innerHTML = '';
     this.hudRoot.innerHTML = this._hudMarkup(info);
     // Touch steering widget: restore the saved mode and centre the slider / wheel.
@@ -2433,6 +2432,7 @@ export class UIManager {
     this.screen = 'race';
     this._touchSteerDrag = null;
     this._touchRoot = null;
+    this._unmountReact();
     this.screenRoot.innerHTML = '';
     this.hudRoot.innerHTML = '';
     this.modalRoot.innerHTML = this._resultMarkup(summary);
