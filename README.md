@@ -120,10 +120,26 @@ portrait works too.
   (after a 180 ms settle so sweeping across tiles does not rebuild a track for every step) and
   the panel. Choosing a type loads its event section through the normal room transition (fade,
   black, spinner). The event section keeps compact event cards, the live preview in the middle
-  and the full briefing on the right with START and CHANGE VEHICLE pinned to the bottom of the
-  panel, so START stays on screen without scrolling. Back in the event section returns to the
+  and the full briefing on the right with one CHOOSE CAR button pinned to the bottom of the
+  panel, so it stays on screen without scrolling. Back in the event section returns to the
   race select with that type highlighted; Back in the race select returns to the root menu with
   no transition. The Fraud Layer event keeps its EXCLUSIVE / FRAUD LAYER ONLY chip.
+- **Event flow (controller-first)**: in the event section, keyboard, controller or hover focus
+  on an event card updates the briefing and the 3D preview as you move; pressing A / Enter on
+  an unlocked event opens the garage filtered to the car classes that event allows (for
+  example First Light shows only the STREET tab, Coastal Ton shows SPORT, MUSCLE and SUPER,
+  and Project Solstice shows only the Solstice 01). The garage is titled CHOOSE YOUR CAR,
+  shows an EVENT REQUIREMENTS strip (required class or vehicle, VPI window, how many cars are
+  ready) and marks each car ELIGIBLE / NOT ELIGIBLE with the reason. Locked events stay in the
+  event list and explain what unlocks them. LB / RB step only through the allowed class tabs
+  and leave focus on the displayed car. Pressing A / Enter on an owned car selects it and
+  opens a start overlay over the 3D car: a big glossy blue START pill with a medium BACK pill
+  below it, the event name, track, format and the picked car with its eligibility. START
+  launches the event; BACK (or B, Esc, or a click on the backdrop) closes the overlay and
+  returns to the garage with the car still highlighted. A car that does not meet the event
+  rules gets a red CAR NOT ELIGIBLE pill with the reasons listed under the car card; pressing
+  it repeats the reason as a toast and does not start the race. Free garage visits from the
+  main menu and Time Attack's garage never show the overlay.
 
 ### Fraud Layer alternate track (exclusive to The Shattering Circle)
 
@@ -362,18 +378,49 @@ Attack → Drift → Precision → Music Rally, and each step updated the info p
 and the 3D preview key (metropolis → industrial → future → metropolis). Enter or a mouse
 click on a tile started the room transition (fadeOut, black, spinner, roomReady, fadeIn, done)
 and opened that category's events. In the event section every category fitted without page
-scroll: cards 90 px high, 5 cards in Class Series, START pinned at y 782–833 inside the view.
-Music Rally scrolled by 23 px in the briefing (44 px with the two-line Fraud Layer title) with
-START still pinned; the Fraud Layer briefing showed its FRAUD LAYER ONLY chip. Back in the
+scroll: cards 90 px high, 5 cards in Class Series, with the action button pinned at the
+bottom of the briefing inside the view. Music Rally scrolled by 23 px in the briefing (44 px
+with the two-line Fraud Layer title) with the button still pinned; the Fraud Layer briefing
+showed its FRAUD LAYER ONLY chip. Back in the
 event section ran the transition back to the race select with the category highlighted and
 the preview kept; Back in the race select returned to the root menu immediately with the
 showroom restored. At 376×616 with `?touch=1`, the race select showed all eight tiles
 (161×88, rows y 187–560) above the help bar with no horizontal overflow, the info panel below
-the fold, and on the event section the pinned START bar (50 px) was visible at page top and
+the fold, and on the event section the pinned action bar (50 px) was visible at page top and
 while scrolling. The console held only the known AudioContext and WebGL ReadPixels warnings
 and the 404 for the missing `tabloidjargonpress` audio. Not checked: gamepads, real phones,
 Firefox and Safari, reduced motion on the new race select, the 1101–1320 px breakpoint by eye,
 and spring smoothness at 60 fps.
+
+The event flow was checked on the local dev build in the preview browser by feeding the same
+events a standard gamepad sends (confirm = A, back = B, nav = D-pad, tab = LB / RB) through
+`input.pushTestEvent`. In the Music Rally event section, pad Down / Up moved focus across
+the three events and, without pressing A, the briefing title followed (TabloidJargonPress →
+The Shattering Circle → Fraud Layer → back). Pad A on The Shattering Circle opened the
+garage after the room transition with focus on the Falcon S card, the title CHOOSE YOUR CAR,
+all class tabs (open class event), an EVENT REQUIREMENTS strip reading 7 OF 14 CARS READY
+and an ELIGIBLE panel for the displayed car. Pad A on the car opened the start overlay with
+focus on START: the garage screen was hidden behind the overlay, the blue START pill was
+centred with BACK below it and the hint row at the bottom, and the event and car text read
+back correctly. Pad Down moved focus to BACK; A closed the overlay and returned focus to the
+Falcon S card; B on the overlay did the same; A on START showed the loading layer and
+started the race (countdown, HUD active, Music Rally, Falcon S, Metropolis). First Light
+(Street only) opened with the tabs STREET and BACK TO EVENT, the requirement strip CLASS
+STREET, VPI 200–360, 1 OF 2 CAR READY, cards Falcon S [ELIGIBLE] and Corsa Line [LOCKED], and
+an eligible START overlay. Pad B in that garage returned to the event section with the First
+Light card focused. Pad Down to the locked Metropolis Speed Trial and A kept the event
+section open and showed the unlock toast (Complete 2 missions…). Coastal Ton (Sport / Muscle
+/ Super) opened with exactly those three tabs and focus on Apex GT, and LB / RB cycled
+SPORT → MUSCLE → SUPER → SPORT with focus moving to the displayed car each time (Apex GT,
+Brute 440, Stratos V8). With Falcon S test-upgraded to VPI 437, First Light's garage marked
+it NOT ELIGIBLE, read 0 OF 2 CARS READY, and the overlay showed a red CAR NOT ELIGIBLE pill
+with the VPI reason under the car card; pressing A on it showed the toast and did not start
+a race. With 5 missions marked complete in a test save, Project Solstice opened with only
+the SPECIAL tab and the single Solstice 01 card, and its overlay read START and eligible.
+Free garage and Time Attack's garage showed no requirement strip and never opened the
+overlay. Console: only the known AudioContext autoplay and WebGL ReadPixels warnings. Not
+checked: a real gamepad, touch at phone sizes after this change (the overlay has phone and
+short-screen rules), reduced motion on the overlay, and Firefox / Safari.
 
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the

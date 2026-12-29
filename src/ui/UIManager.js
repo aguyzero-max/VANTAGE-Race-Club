@@ -99,6 +99,7 @@ export class UIManager {
     this.garageReturn = null;
     this.garageFilter = 'all';
     this.garagePreviewId = null;
+    this.startOverlayOpen = false;
     this.missionCategory = 'all';
     this.selectedMissionId = null;
     this.selectedTrackId = TRACKS[0].id;
@@ -288,7 +289,7 @@ export class UIManager {
         main: this.missionTypePicker
           ? 'Pick a race type to preview it. Press A or click to open its events.'
           : 'Choose an option. The showroom stays live behind the menu.',
-        missions: 'Pick an event to read the briefing. START stays pinned at the bottom of the briefing. LB / RB switch type.',
+        missions: 'Highlight an event to read its briefing. Press A to open the garage and choose your car. LB / RB switch type.',
         garage: 'Pick a car to inspect it. LB / RB switch class. Q / E or triggers rotate the camera.',
         timeattack: 'Pick a circuit. LB / RB step through tracks.',
         records: 'LB / RB switch record tabs.',
@@ -296,13 +297,18 @@ export class UIManager {
         credits: 'Back returns to the main menu.'
       }[this.screen] || '';
     }
+    const garageMission = this.screen === 'garage' && !this.startOverlayOpen ? this._garageMission() : null;
+    if (garageMission) text = `Choose a car for ${garageMission.name}. Press A to confirm the car. LB / RB switch class. Q / E or triggers rotate the camera.`;
     if (this.screen === 'settings' && this._isTouchUI()) text = 'Tap − or + to change a value. Drag a slider or tap a switch.';
     ctx.textContent = text;
     // The React main menu follows keyboard / controller focus: the root menu highlights the
     // focused entry, the race select highlights the focused mission type and its preview.
+    // In the event section the highlighted event drives the briefing and the 3D preview.
     const focusKey = el?.dataset?.focusKey || null;
     if (this.screen === 'main' && this.missionTypePicker) {
       if (focusKey && focusKey.startsWith('mtype:') && focusKey !== 'mtype:back') this._onMissionTypeFocus(focusKey.slice(6));
+    } else if (this.screen === 'missions' && focusKey && focusKey.startsWith('mission:')) {
+      this._onMissionFocus(focusKey.slice(8));
     } else if (this.screen === 'main' && this._mainFocusCb) {
       this._mainFocusCb(focusKey);
     }
@@ -311,7 +317,11 @@ export class UIManager {
       ? '<kbd>◀</kbd><kbd>▶</kbd> CHANGE <span class="sep"></span> <kbd>A</kbd> INCREASE <span class="sep"></span> <kbd>B</kbd> BACK'
       : (this.screen === 'main' && this.missionTypePicker)
         ? '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> CHOOSE <span class="sep"></span> <kbd>A</kbd> OPEN EVENTS <span class="sep"></span> <kbd>B</kbd> BACK'
-        : '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> NAVIGATE <span class="sep"></span> <kbd>A</kbd> SELECT <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> TABS';
+        : (this.screen === 'missions' && focusKey && focusKey.startsWith('mission:'))
+          ? '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> CHOOSE <span class="sep"></span> <kbd>A</kbd> PICK CAR <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> TYPE'
+          : garageMission
+            ? '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> NAVIGATE <span class="sep"></span> <kbd>A</kbd> CONFIRM CAR <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> CLASS'
+            : '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> NAVIGATE <span class="sep"></span> <kbd>A</kbd> SELECT <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> TABS';
   }
 
   toast(message, kind = 'info', duration = 3000) {
@@ -419,6 +429,7 @@ export class UIManager {
     if (this.modalRoot.querySelector('.compare-layer.open')) { this.closeCompare(); return; }
     if (this.modalRoot.querySelector('.pause-layer.open')) { this.game.resumeFromPause(); return; }
     if (this.modalRoot.querySelector('.result-layer.open')) { this.game.returnToRaceParent('result'); return; }
+    if (this.modalRoot.querySelector('.start-layer.open')) { this._closeStartOverlay(); return; }
     if (this.screen === 'main') {
       // Back on the race select closes it (no transition); Back on the root menu does nothing.
       if (this.missionTypePicker) { this.game.audio.sfx('back'); this.game.showMain(); }
@@ -440,9 +451,13 @@ export class UIManager {
       this.game.openMissions(cats[idx], null);
       this.game.audio.sfx('tab');
     } else if (this.screen === 'garage') {
-      const classes = ['all', ...VEHICLE_CLASSES.map((c) => c.id)];
-      const idx = (classes.indexOf(this.garageFilter) + dir + classes.length) % classes.length;
+      // LB / RB step only through the class tabs this garage shows (an event off the garage
+      // offers just the classes its cars can have). Focus lands on the displayed car afterwards.
+      const classes = this._garageTabIds();
+      const idx = (Math.max(0, classes.indexOf(this.garageFilter)) + dir + classes.length) % classes.length;
       this._setGarageFilter(classes[idx]);
+      const display = this.getGarageDisplayView();
+      if (display) this.focus.refresh(`vehicle:${display.id}`);
       this.game.audio.sfx('tab');
     } else if (this.screen === 'timeattack') {
       const idx = (SELECTABLE_TRACKS.findIndex((t) => t.id === this.selectedTrackId) + dir + SELECTABLE_TRACKS.length) % SELECTABLE_TRACKS.length;
@@ -658,25 +673,18 @@ export class UIManager {
         break;
       case 'mission-category': game.openMissions(data.cat, null); break;
       case 'select-mission':
+        // Picking an event opens the garage with only the car classes the event allows.
         this.selectedMissionId = data.id;
-        game.syncMissionPreview();
-        this.showMissions(`mission:${data.id}`, true);
-        game.audio.sfx('move');
+        this._openMissionGarage();
         break;
-      case 'launch-mission': {
+      case 'garage-from-mission':
+        this._openMissionGarage();
+        break;
+      case 'start-go':
         this.raceParent = { type: 'missions', category: this.missionCategory, missionId: this.selectedMissionId, trackId: null };
         game.launchMission(this.selectedMissionId);
         break;
-      }
-      case 'garage-from-mission': {
-        const m = game.missionManager.getMission(this.selectedMissionId);
-        const r = m?.vehicleRestrictions || {};
-        let filter = 'all';
-        if (r.vehicleId) filter = VEHICLE_BY_ID[r.vehicleId]?.class || 'all';
-        else if (Array.isArray(r.classes) && r.classes.length === 1) filter = r.classes[0];
-        game.openGarage({ type: 'missions', category: this.missionCategory, missionId: this.selectedMissionId }, { filterClass: filter });
-        break;
-      }
+      case 'start-back': this._closeStartOverlay(); break;
       case 'select-track': game.openTimeAttack(data.id); break;
       case 'launch-ta': {
         this.raceParent = { type: 'timeattack', category: null, missionId: null, trackId: this.selectedTrackId };
@@ -704,6 +712,8 @@ export class UIManager {
         this._renderGarage(`vehicle:${id}`);
         game.syncShowroom(this.getGarageDisplayView(), 'garage');
         this._renderChrome();
+        // In the event flow a picked (owned) car opens the big START overlay.
+        if (v.owned && this._garageMission()) this._openStartOverlay(id);
         break;
       }
       case 'unlock-vehicle': {
@@ -717,6 +727,7 @@ export class UIManager {
           const rare = newView && ['S', 'SS', 'X', 'X+'].includes(newView.tier?.id);
           game.audio.sfx(rare ? 'rareUnlock' : 'unlock');
           this.toast(`${res.name} added to your garage. VPI ${res.vpi}.`, 'success');
+          if (this._garageMission()) this._openStartOverlay(data.id);
         } else {
           game.audio.sfx('lock');
           this.toast(res.message, 'error');
@@ -988,6 +999,31 @@ export class UIManager {
   // ---------------------------------------------------------------------------------------
   // Missions
   // ---------------------------------------------------------------------------------------
+  /** Keyboard / controller / hover focus moved to another event card: update the briefing and preview. */
+  _onMissionFocus(missionId) {
+    if (this.screen !== 'missions' || !missionId || this.selectedMissionId === missionId) return;
+    if (!this._missionList().some((m) => m.id === missionId)) return;
+    this.selectedMissionId = missionId;
+    this.showMissions(`mission:${missionId}`, true);
+  }
+
+  /**
+   * Pick the highlighted event: the garage opens with only the car classes the event allows,
+   * so the next A press selects a car. Locked events stay here and explain why.
+   */
+  _openMissionGarage() {
+    const game = this.game;
+    const m = game.missionManager.getMission(this.selectedMissionId);
+    if (!m) return;
+    if (!game.missionManager.isUnlocked(m)) {
+      game.audio.sfx('lock');
+      this.toast(game.missionManager.getUnlockReason(m), 'error', 3600);
+      return;
+    }
+    game.audio.sfx('confirm');
+    game.openGarage({ type: 'missions', category: this.missionCategory, missionId: m.id }, {});
+  }
+
   prepareMissionContext(category = 'all', missionId = null) {
     this.missionCategory = (category === 'all' || CATEGORY_KEYS.includes(category)) ? category : 'all';
     const list = this._missionList();
@@ -1026,7 +1062,7 @@ export class UIManager {
     const classText = req.vehicleId ? VEHICLE_BY_ID[req.vehicleId]?.name : (req.classes?.length ? req.classes.map(classLabel).join(' / ') : 'Open class');
     const sideText = !m.progress.rewardRank && best ? `BEST ${best}` : (!m.progress.rewardRank && m.audio ? (MUSIC_BY_ID[m.audio]?.bpmLabel || `${MUSIC_BY_ID[m.audio]?.bpm || '—'} BPM`) : '');
     return `
-      <button class="mission-card ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}" style="--accent:${track.accent}" data-focus data-focus-key="mission:${m.id}" data-action="select-mission" data-id="${m.id}" data-help="${escapeHTML(m.name)} — ${escapeHTML(CONFIG.categories[m.category].label)}. ${escapeHTML(m.unlocked ? (m.description || '') : m.lockReason)}">
+      <button class="mission-card ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}" style="--accent:${track.accent}" data-focus data-focus-key="mission:${m.id}" data-action="select-mission" data-id="${m.id}" data-help="${escapeHTML(m.name)} — ${escapeHTML(CONFIG.categories[m.category].label)}. ${escapeHTML(m.unlocked ? (m.description || '') : m.lockReason)} ${m.unlocked ? 'Press A or click to pick your car for this event.' : ''}">
         <span class="mc-rail"></span>
         <span class="mc-top">
           ${categoryBadge(m.category)}
@@ -1075,9 +1111,6 @@ export class UIManager {
     const unmetClass = reasonKinds.has('class') || reasonKinds.has('vehicle');
     const unmetVpi = reasonKinds.has('vpi_min') || reasonKinds.has('vpi_max');
     const unmetUnlock = reasonKinds.has('unlock');
-    const startLabel = !eligibility.eligible
-      ? (reasonKinds.has('unlock') ? 'EVENT LOCKED' : 'CAR NOT ELIGIBLE')
-      : (mission.category === 'music_rally' ? 'START RALLY' : 'START EVENT');
     const accessText = mission.unlock?.completedMissions ? `Complete ${mission.unlock.completedMissions} missions` : 'Open to all';
     const scoreName = scoreLabel(mission.scoreType);
     return `
@@ -1130,12 +1163,9 @@ export class UIManager {
             ? `<div class="notice"><b>Live audio:</b> the supplied song plays in sync with a beat grid measured from its MIDI file (${musicStats.signatureCount} time signatures, ${musicStats.sigChanges} changes, tempo ${escapeHTML(musicStats.bpmLabel)}). The beat strip in the HUD follows every change.</div>`
             : '<div class="notice"><b>Live audio:</b> the supplied song is preloaded at boot and plays in sync with the beat grid.</div>'}
       </div>` : ''}
-      <div class="brief-actions">
-        <button class="btn primary ${eligibility.eligible ? '' : 'blocked'}" data-focus data-focus-key="brief:start" data-action="launch-mission" data-help="${eligibility.eligible ? 'Start this event with your selected vehicle.' : 'Entry blocked. Check the highlighted requirements, or change your vehicle in the garage.'}">
-          <span>${startLabel}</span><span class="btn-arrow">→</span>
-        </button>
-        <button class="btn secondary small brief-garage" data-focus data-focus-key="brief:garage" data-action="garage-from-mission" data-help="Go to the garage to pick or upgrade a vehicle for this event.">
-          <span>${eligibility.eligible ? 'CHANGE VEHICLE' : 'GO TO GARAGE'}</span>
+        <div class="brief-actions">
+        <button class="btn primary ${mission.unlocked ? '' : 'blocked'}" data-focus data-focus-key="brief:car" data-action="garage-from-mission" data-help="${mission.unlocked ? 'Open the garage with the car classes this event allows.' : 'This event is still locked. Check the access row.'}">
+          <span>${mission.unlocked ? 'CHOOSE CAR' : 'EVENT LOCKED'}</span><span class="btn-arrow">→</span>
         </button>
       </div>`;
   }
@@ -1214,16 +1244,65 @@ export class UIManager {
     return getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
   }
 
+  /** Mission the garage is serving (opened from an event card), or null for a free garage visit. */
+  _garageMission() {
+    const ret = this.garageReturn;
+    if (!ret || ret.type !== 'missions' || !ret.missionId) return null;
+    return this.game.missionManager.getMission(ret.missionId);
+  }
+
+  /** Car classes a mission allows, or null for an open-class event. */
+  _missionClassFilter(mission) {
+    const r = mission?.vehicleRestrictions || {};
+    if (r.vehicleId) {
+      const v = VEHICLE_BY_ID[r.vehicleId];
+      return v ? [v.class] : null;
+    }
+    if (Array.isArray(r.classes) && r.classes.length) {
+      const ids = r.classes.filter((c) => CLASS_BY_ID[c]);
+      return ids.length ? ids : null;
+    }
+    return null;
+  }
+
+  /** Class tabs the garage shows: only the allowed classes for an event, otherwise ALL + every class. */
+  _garageTabIds() {
+    const ids = ['all', ...VEHICLE_CLASSES.map((c) => c.id)];
+    const allowed = this._missionClassFilter(this._garageMission());
+    return allowed ? ids.filter((id) => allowed.includes(id)) : ids;
+  }
+
+  /** Every car the garage may list here: all cars, or only the ones an event's class / vehicle rule allows. */
+  _garageBaseList() {
+    let list = getAllVehicleViews(this.save);
+    const mission = this._garageMission();
+    if (!mission) return list;
+    const req = mission.vehicleRestrictions || {};
+    if (req.vehicleId) list = list.filter((v) => v.id === req.vehicleId);
+    else if (Array.isArray(req.classes) && req.classes.length) list = list.filter((v) => req.classes.includes(v.classId));
+    return list;
+  }
+
   _garageList() {
-    return getAllVehicleViews(this.save).filter((v) => this.garageFilter === 'all' || v.classId === this.garageFilter);
+    return this._garageBaseList().filter((v) => this.garageFilter === 'all' || v.classId === this.garageFilter);
+  }
+
+  /** Best car to show in the current list: owned and eligible first, then any owned car, then any car. */
+  _pickGarageView(list) {
+    const mission = this._garageMission();
+    const mm = this.game.missionManager;
+    return list.find((v) => v.owned && (!mission || mm.checkEligibility(mission, v).eligible))
+      || list.find((v) => v.owned) || list[0] || null;
   }
 
   _setGarageFilter(classId) {
-    this.garageFilter = classId;
+    const tabs = this._garageTabIds();
+    const prev = this.garageFilter;
+    this.garageFilter = tabs.includes(classId) ? classId : tabs[0];
     const list = this._garageList();
     const current = this.getGarageDisplayView();
     if (list.length && current && !list.some((v) => v.id === current.id)) {
-      const pick = list.find((v) => v.owned) || list[0];
+      const pick = this._pickGarageView(list);
       if (pick.owned) {
         this.save.selectedVehicle = pick.id;
         this.garagePreviewId = null;
@@ -1232,20 +1311,30 @@ export class UIManager {
         this.garagePreviewId = pick.id;
       }
     }
-    this._renderGarage(`gfilter:${classId}`);
+    this._renderGarage(prev === this.garageFilter ? `gfilter:${this.garageFilter}` : `vehicle:${this.getGarageDisplayView().id}`);
     this.game.syncShowroom(this.getGarageDisplayView(), 'garage');
     this._renderChrome();
   }
 
   _garageVehicleCard(v, displayId) {
     const active = this.save.selectedVehicle === v.id && v.owned;
+    const mission = this._garageMission();
+    const elig = mission ? this.game.missionManager.checkEligibility(mission, v) : null;
+    const state = !v.owned
+      ? `LOCKED • ${formatScore(v.unlockCost)} CR`
+      : elig ? (elig.eligible ? 'ELIGIBLE' : 'NOT ELIGIBLE')
+        : active ? 'ACTIVE' : v.id === displayId ? 'PREVIEW' : 'IN GARAGE';
+    const stateCls = v.owned && elig ? (elig.eligible ? ' ok' : ' bad') : '';
+    const helpTail = !v.owned ? `Locked. Unlock for ${formatScore(v.unlockCost)} credits.`
+      : elig ? (elig.eligible ? 'Eligible for this event. Press A or click to confirm this car.' : `Not eligible: ${elig.reasons.map((r) => r.title).join(', ')}. Press A or click to choose it anyway and see what blocks it.`)
+        : (v.tagline || '');
     return `
-      <button class="vehicle-card ${v.id === displayId ? 'selected' : ''} ${active ? 'active' : ''} ${v.owned ? '' : 'locked'}" style="--tier:${v.tier.color};--accent:${v.classInfo.accent}" data-focus data-focus-key="vehicle:${v.id}" data-action="select-vehicle" data-id="${v.id}" data-help="${escapeHTML(v.name)} — ${v.classInfo.name} class. VPI ${v.vpi}, tier ${v.tier.id}. ${v.owned ? (v.tagline || '') : `Locked. Unlock for ${formatScore(v.unlockCost)} credits.`}">
+      <button class="vehicle-card ${v.id === displayId ? 'selected' : ''} ${active ? 'active' : ''} ${v.owned ? '' : 'locked'}" style="--tier:${v.tier.color};--accent:${v.classInfo.accent}" data-focus data-focus-key="vehicle:${v.id}" data-action="select-vehicle" data-id="${v.id}" data-help="${escapeHTML(v.name)} — ${v.classInfo.name} class. VPI ${v.vpi}, tier ${v.tier.id}. ${escapeHTML(helpTail)}">
         <span class="vc-top"><strong>${escapeHTML(v.name)}</strong>${tierBadge(v.tier)}</span>
         <span class="vc-mid"><span>${v.classInfo.name.toUpperCase()} CLASS</span><i></i><span>VPI ${v.vpi}</span></span>
         <span class="vc-bot">
           <span>VXP LV ${v.xpInfo.level} — ${v.xpInfo.name.toUpperCase()}</span>
-          <span class="vc-state">${!v.owned ? `LOCKED • ${formatScore(v.unlockCost)} CR` : active ? 'ACTIVE' : v.id === displayId ? 'PREVIEW' : 'IN GARAGE'}</span>
+          <span class="vc-state${stateCls}">${state}</span>
         </span>
       </button>`;
   }
@@ -1253,6 +1342,8 @@ export class UIManager {
   _garagePanelMarkup(v) {
     const save = this.save;
     const next = nextTier(v.vpi);
+    const mission = this._garageMission();
+    const elig = mission ? this.game.missionManager.checkEligibility(mission, v) : null;
     const profileRows = PROFILE_KEYS.map((key) => {
       const val = v.profile[key];
       const baseVal = v.baseProfile[key];
@@ -1289,6 +1380,12 @@ export class UIManager {
 
     return `
       <div class="panel-scroll-top">
+        ${elig ? `<div class="garage-elig ${elig.eligible ? 'ok' : 'bad'}">
+          <div class="ge-title"><span class="elig-dot"></span>${elig.eligible ? 'ELIGIBLE FOR THIS EVENT' : 'NOT ELIGIBLE FOR THIS EVENT'}</div>
+          ${elig.eligible
+            ? `<p><b>${escapeHTML(v.name)}</b> meets every requirement for ${escapeHTML(mission.name)}. ${v.owned ? 'Press A or ENTER to confirm this car.' : 'Unlock this car to use it.'}</p>`
+            : `<ul>${elig.reasons.map((r) => `<li><b>${escapeHTML(r.title)}</b> — ${escapeHTML(r.detail)}</li>`).join('')}</ul>`}
+        </div>` : ''}
         <div class="vpi-block" style="--tier:${v.tier.color}">
           <div class="vpi-number-wrap"><span class="eyebrow">VEHICLE PERFORMANCE INDEX</span><div class="vpi-number">${v.vpi}</div></div>
           <div class="vpi-side">${tierBadge(v.tier, 'large')}<span class="vpi-tier-name">TIER ${v.tier.id} // ${v.tier.label.toUpperCase()}</span><small>${next ? `${next.min - v.vpi} VPI to tier ${next.id}` : 'Top performance tier'}</small>${v.vpi !== v.baseVPI ? `<em class="vpi-delta">STOCK ${v.baseVPI} → ${v.vpi >= v.baseVPI ? '+' : ''}${v.vpi - v.baseVPI}</em>` : '<em class="vpi-stock">STOCK CONFIGURATION</em>'}</div>
@@ -1323,18 +1420,21 @@ export class UIManager {
     let v = this.getGarageDisplayView();
     if (!v) { this.game.showMain(); return; }
     if (list.length && !list.some((x) => x.id === v.id)) {
-      const pick = list.find((x) => x.owned) || list[0];
+      const pick = this._pickGarageView(list);
       if (pick.owned) { save.selectedVehicle = pick.id; this.garagePreviewId = null; this.saveManagerSave(); }
       else this.garagePreviewId = pick.id;
       v = this.getGarageDisplayView();
     }
-    const classes = ['all', ...VEHICLE_CLASSES.map((c) => c.id)];
+    const tabs = this._garageTabIds();
+    const mission = this._garageMission();
     const stats = getGarageStats(save);
     const upgradesInstalled = Object.values(v.upgrades).reduce((a, b) => a + b, 0);
     const next = nextTier(v.vpi);
     const ret = this.garageReturn;
     let retText = '';
-    if (ret?.type === 'missions') {
+    if (mission) {
+      retText = `CHOOSE YOUR CAR // ${mission.name}`;
+    } else if (ret?.type === 'missions') {
       const m = this.game.missionManager.getMission(ret.missionId);
       retText = `RETURNING TO EVENT // ${m ? m.name : 'Mission browser'}`;
     } else if (ret?.type === 'timeattack') {
@@ -1347,7 +1447,7 @@ export class UIManager {
     this.screenRoot.innerHTML = `
       <section class="screen garage-screen active">
         <div class="screen-head compact">
-          <div><span class="eyebrow">${retText ? escapeHTML(retText) : 'VEHICLE SHOWROOM'}</span><h2>GARAGE</h2></div>
+          <div><span class="eyebrow">${retText ? escapeHTML(retText) : 'VEHICLE SHOWROOM'}</span><h2>${mission ? 'CHOOSE YOUR CAR' : 'GARAGE'}</h2></div>
           <div class="head-stats">
             <div><small>OWNED</small><b>${stats.owned} <span>/ ${stats.total}</span></b></div>
             <div><small>BEST VPI</small><b>${stats.bestVPI}</b></div>
@@ -1356,9 +1456,11 @@ export class UIManager {
           </div>
         </div>
         <div class="category-tabs garage-tabs">
-          ${classes.map((cid) => `<button class="tab-chip ${this.garageFilter === cid ? 'active' : ''}" data-focus data-focus-key="gfilter:${cid}" data-action="garage-filter" data-class="${cid}" data-help="${cid === 'all' ? 'Show all vehicle classes.' : `Show ${classLabel(cid)} class vehicles.`}">${cid === 'all' ? 'ALL' : classLabel(cid).toUpperCase()}</button>`).join('')}
-          <button class="tab-chip back-chip" data-focus data-focus-key="garage:back" data-action="garage-back" data-help="${ret ? 'Return to the event briefing.' : 'Return to the main menu.'}">← ${ret ? 'BACK TO EVENT' : 'MAIN MENU'}</button>
+          ${mission ? '<span class="garage-tabs-tag">REQUIRED CLASS</span>' : ''}
+          ${tabs.map((cid) => `<button class="tab-chip ${this.garageFilter === cid ? 'active' : ''}" data-focus data-focus-key="gfilter:${cid}" data-action="garage-filter" data-class="${cid}" data-help="${cid === 'all' ? 'Show all vehicle classes.' : `Show ${classLabel(cid)} class vehicles.`}">${cid === 'all' ? 'ALL' : classLabel(cid).toUpperCase()}</button>`).join('')}
+          <button class="tab-chip back-chip" data-focus data-focus-key="garage:back" data-action="garage-back" data-help="${mission ? 'Go back to the event list without changing car.' : ret ? 'Return to the event briefing.' : 'Return to the main menu.'}">← ${ret ? 'BACK TO EVENT' : 'MAIN MENU'}</button>
         </div>
+        ${mission ? this._garageReqMarkup(mission) : ''}
         <div class="garage-layout">
           <div class="garage-list scroll-area">
             ${list.map((x) => this._garageVehicleCard(x, v.id)).join('')}
@@ -1389,20 +1491,137 @@ export class UIManager {
   showGarage(returnCtx = null, opts = {}) {
     this.hudActive = false;
     this.garageReturn = returnCtx || null;
-    this.garageFilter = opts.filterClass && ['all', ...VEHICLE_CLASSES.map((c) => c.id)].includes(opts.filterClass) ? opts.filterClass : 'all';
     this.garagePreviewId = null;
-    if (this.garageFilter !== 'all') {
+    const mission = this._garageMission();
+    const tabs = this._garageTabIds();
+    let filter = opts.filterClass && tabs.includes(opts.filterClass) ? opts.filterClass : null;
+    if (!filter && mission) {
+      // Event garage: open on the car class the event requires. With several allowed classes,
+      // keep the active car's class when it is allowed, else use the first class with a ready car.
+      const allowed = this._missionClassFilter(mission);
       const current = getVehicleView(this.save, this.save.selectedVehicle);
-      if (!current || current.classId !== this.garageFilter) {
-        const list = getAllVehicleViews(this.save).filter((v) => v.classId === this.garageFilter);
-        const pick = list.find((v) => v.owned) || list[0];
-        if (pick) {
-          if (pick.owned) { this.save.selectedVehicle = pick.id; this.saveManagerSave(); }
-          else this.garagePreviewId = pick.id;
+      if (allowed) {
+        if (current && allowed.includes(current.classId)) filter = current.classId;
+        else {
+          const pick = this._pickGarageView(this._garageBaseList());
+          filter = pick ? pick.classId : allowed[0];
         }
       }
     }
+    this.garageFilter = filter || 'all';
+    // Keep the active car when this list shows it; otherwise show the best owned car in the list.
+    const list = this._garageList();
+    const current = getVehicleView(this.save, this.save.selectedVehicle);
+    if (!current || !list.some((v) => v.id === current.id)) {
+      const pick = this._pickGarageView(list);
+      if (pick) {
+        if (pick.owned) { this.save.selectedVehicle = pick.id; this.saveManagerSave(); }
+        else this.garagePreviewId = pick.id;
+      }
+    }
     this._renderGarage();
+  }
+
+  /** Requirement strip above the car list in the event garage: required class, VPI window and ready count. */
+  _garageReqMarkup(mission) {
+    const mm = this.game.missionManager;
+    const req = mission.vehicleRestrictions || {};
+    const pool = this._garageBaseList();
+    const eligible = pool.filter((v) => mm.checkEligibility(mission, v).eligible).length;
+    const owned = pool.filter((v) => v.owned).length;
+    const wanted = req.vehicleId
+      ? (VEHICLE_BY_ID[req.vehicleId]?.name || req.vehicleId)
+      : req.classes?.length ? req.classes.map(classLabel).join(' / ') : 'Open class';
+    const vpi = req.minimumVPI != null && req.maximumVPI != null ? `${req.minimumVPI}–${req.maximumVPI}`
+      : req.minimumVPI != null ? `${req.minimumVPI}+`
+        : req.maximumVPI != null ? `≤ ${req.maximumVPI}` : 'Any';
+    return `
+      <div class="garage-req ${eligible ? 'ok' : 'bad'}">
+        <span class="gr-tag">EVENT REQUIREMENTS</span>
+        <span class="gr-item"><small>CLASS</small><b>${escapeHTML(wanted)}</b></span>
+        <span class="gr-item"><small>VPI</small><b>${escapeHTML(vpi)}</b></span>
+        <span class="gr-count"><b>${eligible}</b> OF ${pool.length} ${eligible === 1 ? 'CAR' : 'CARS'} READY • ${owned} OWNED</span>
+        <span class="gr-hint">${eligible ? 'PRESS A / ENTER ON A CAR TO CONFIRM IT' : 'NO ELIGIBLE CAR YET — UNLOCK OR UPGRADE ONE'}</span>
+      </div>`;
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Start overlay: big blue START with BACK below it, shown once a car is picked for an event
+  // ---------------------------------------------------------------------------------------
+  _startOverlayMarkup(mission, view, eligibility) {
+    const track = TRACK_BY_ID[mission.track];
+    const req = mission.vehicleRestrictions || {};
+    const classText = req.vehicleId
+      ? (VEHICLE_BY_ID[req.vehicleId]?.name || 'Specific vehicle')
+      : req.classes?.length ? req.classes.map(classLabel).join(' / ') : 'Open class';
+    const vpiText = req.minimumVPI != null && req.maximumVPI != null ? `VPI ${req.minimumVPI}–${req.maximumVPI}`
+      : req.minimumVPI != null ? `VPI ${req.minimumVPI}+`
+        : req.maximumVPI != null ? `VPI ≤ ${req.maximumVPI}` : 'Any VPI';
+    const blocked = !eligibility.eligible;
+    const locked = eligibility.reasons.some((r) => r.kind === 'unlock');
+    const goLabel = blocked ? (locked ? 'EVENT LOCKED' : 'CAR NOT ELIGIBLE') : 'START';
+    const goHelp = blocked
+      ? `${view.name} cannot start ${mission.name}: ${eligibility.reasons.map((r) => r.title).join(', ')}. Press B or BACK to choose another car.`
+      : `Start ${mission.name} now with the ${view.name}.`;
+    const fmt = mission.category === 'music_rally' ? 'MUSIC RALLY' : `${mission.laps} LAP${mission.laps === 1 ? '' : 'S'}`;
+    const touch = this._isTouchUI();
+    const hint = touch
+      ? (blocked ? 'TAP BACK TO CHOOSE ANOTHER CAR' : 'TAP START TO RACE')
+      : (blocked
+        ? '<kbd>B</kbd> BACK TO GARAGE <span class="sep"></span> <kbd>A</kbd> WHY BLOCKED'
+        : '<kbd>A</kbd> START <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>▲</kbd><kbd>▼</kbd> CHOOSE');
+    return `
+      <div class="modal-layer start-layer open" role="dialog" aria-modal="true" aria-label="Start event">
+        <div class="modal-backdrop" data-action="start-back"></div>
+        <div class="start-head">
+        <div class="start-top">
+          <span class="eyebrow">READY TO RACE  //  ${escapeHTML(categoryLabel(mission.category).toUpperCase())}</span>
+          <h2 class="start-event">${escapeHTML(mission.name)}</h2>
+          <div class="start-meta"><span>${escapeHTML(track.name)}</span><i></i><span>${fmt}</span><i></i><span>${escapeHTML(classText)}</span><i></i><span>${escapeHTML(vpiText)}</span></div>
+        </div>
+        <div class="start-car ${blocked ? 'bad' : 'ok'}">
+          <div class="start-car-info">
+            <span class="start-car-tag">YOUR MACHINE</span>
+            <b>${escapeHTML(view.name)}</b>
+            <small>${view.classInfo.name.toUpperCase()} CLASS • VPI ${view.vpi} • TIER ${view.tier.id}</small>
+          </div>
+          <span class="start-elig ${blocked ? 'bad' : 'ok'}"><i></i>${blocked ? 'CAR NOT ELIGIBLE' : 'CAR ELIGIBLE'}</span>
+        </div>
+        ${blocked ? `<ul class="start-reasons">${eligibility.reasons.map((r) => `<li><b>${escapeHTML(r.title)}</b> — ${escapeHTML(r.detail)}</li>`).join('')}</ul>` : ''}
+        </div>
+        <div class="start-actions">
+          <button type="button" class="start-go ${blocked ? 'blocked' : ''}" data-focus data-focus-key="start:go" data-action="start-go" data-help="${escapeHTML(goHelp)}">
+            <span class="start-go-label">${goLabel}</span>
+          </button>
+          <button type="button" class="start-back-btn" data-focus data-focus-key="start:back" data-action="start-back" data-help="Go back to the garage and pick another car.">BACK</button>
+        </div>
+        <div class="start-hint">${hint}</div>
+      </div>`;
+  }
+
+  _openStartOverlay(vehicleId) {
+    const mission = this._garageMission();
+    const view = getVehicleView(this.save, vehicleId || this.save.selectedVehicle);
+    if (!mission || !view) return;
+    const eligibility = this.game.missionManager.checkEligibility(mission, view);
+    this.modalRoot.innerHTML = this._startOverlayMarkup(mission, view, eligibility);
+    this.startOverlayOpen = true;
+    this._refreshChromeVisibility();
+    this.root.classList.add('no-chrome', 'start-open');
+    this.game.audio.sfx(eligibility.eligible ? 'confirm' : 'message');
+    this.focus.refresh('start:go');
+  }
+
+  /** BACK on the start overlay returns to the garage with the picked car still highlighted. */
+  _closeStartOverlay() {
+    if (!this.startOverlayOpen) return;
+    this.startOverlayOpen = false;
+    this.modalRoot.innerHTML = '';
+    this.root.classList.remove('start-open');
+    this._refreshChromeVisibility();
+    this.game.audio.sfx('back');
+    const v = this.getGarageDisplayView();
+    if (v) this.focus.refresh(`vehicle:${v.id}`);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -2619,6 +2838,8 @@ export class UIManager {
     this.resultOpen = false;
     this.pauseOpen = false;
     this.compareOpen = false;
+    this.startOverlayOpen = false;
+    this.root.classList.remove('start-open');
     this._hudBeforePause = false;
     this._refreshChromeVisibility();
   }
