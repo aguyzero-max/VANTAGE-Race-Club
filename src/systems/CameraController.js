@@ -103,6 +103,21 @@ export class CameraController {
 
     this.camera.position.set(this.pos.x + rx * sx, this.pos.y + sy, this.pos.z + rz * sx);
     this.camera.lookAt(this.look.x, this.look.y, this.look.z);
+    // Story cutscene: blend the regular chase rig back in from a scripted pose (camOverride).
+    const ov = info.camOverride;
+    if (ov) {
+      const b = clamp(ov.blend, 0, 1);
+      const px = lerp(ov.pos.x, this.pos.x + rx * sx, b);
+      // ov.lift arcs the path up and over the car (crane move) instead of straight through it.
+      const py = lerp(ov.pos.y, this.pos.y + sy, b) + (ov.lift || 0) * Math.sin(Math.PI * b);
+      const pz = lerp(ov.pos.z, this.pos.z + rz * sx, b);
+      const lx2 = lerp(ov.look.x, this.look.x, b);
+      const ly2 = lerp(ov.look.y, this.look.y, b);
+      const lz2 = lerp(ov.look.z, this.look.z, b);
+      this.camera.position.set(px, py, pz);
+      this.camera.lookAt(lx2, ly2, lz2);
+      this.fov = lerp(ov.fov, this.fov, b);
+    }
     // Physics steer is positive for a left turn, so the camera banks into the corner.
     const targetRoll = (car.steer || 0) * 0.022 * (info.drifting ? 1.45 : 0.4) + clamp(lat * 0.0032, -0.032, 0.032);
     this.roll = damp(this.roll, targetRoll, 4.5, dt);

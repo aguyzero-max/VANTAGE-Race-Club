@@ -897,6 +897,10 @@ export class AudioManager {
     this._claimMusic();
     this._hardStopSynth();
     this._hardStopMenuChain();
+    this._hardStopLoopMusic();
+    this._stopCutsceneIntro();
+    this._stopCutsceneLoop();
+    this.stopCutsceneBuildup();
     this.music = null;
     if (!this.ensure()) return false;
     const buf = this.buffers.get(`room.${roomId}`);
@@ -958,8 +962,32 @@ export class AudioManager {
   // ---------------------------------------------------------------------------------------
   startMusic(name = 'menu') {
     if (!this.ensure()) return;
+    // First-mission loop: if the intro cue is still armed, start the loop on the sample where
+    // it ends, so the song continues without a gap (GO lands on that same sample).
+    const introCue = name === 'firstMission' ? this._cutsceneIntro : null;
+    const loopAt = introCue ? introCue.startAt + introCue.duration : 0;
     this.stopMusic();
     this.stopRally();
+    // First-mission race music: the supplied loop picks the cutscene song back up from GO.
+    if (name === 'firstMission') {
+      const buf = this.buffers.get('cutscene.loop');
+      if (buf && this.ctx) {
+        try {
+          const ctx = this.ctx;
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.loop = true;
+          const gain = ctx.createGain();
+          gain.gain.value = 1;
+          src.connect(gain).connect(this.musicBus);
+          src.start(Math.max(ctx.currentTime + 0.012, loopAt));
+          this._loopMusic = { src, gain };
+          this.music = { mode: 'race', source: 'audio', timer: null, track: 'cutscene.loop' };
+          return;
+        } catch { /* fall through to the procedural race track */ }
+      }
+      name = 'race';
+    }
     const cfg = name === 'race'
       ? { mode: 'race', bpm: 118, padRoot: 45, chordProg: [0, -4, 3, -2] }
       : { mode: 'menu', bpm: 86, padRoot: 50, chordProg: [0, -3, 2, -5] };
@@ -979,6 +1007,10 @@ export class AudioManager {
     this._claimMusic();
     this._hardStopSynth();
     this._hardStopMenuChain();
+    this._hardStopLoopMusic();
+    this._stopCutsceneIntro();
+    this._stopCutsceneLoop();
+    this.stopCutsceneBuildup();
     this.music = null;
     this._titleState = 'idle';
     this._chainInfo = null;
@@ -1189,5 +1221,117 @@ export class AudioManager {
     const currentTime = this._rallyCurrentTime();
     const ended = this._rallyEnded || (!this._rallyPaused && currentTime >= this._rallyBuf.duration - 0.01);
     return { mode: 'audio', currentTime, duration: this._rallyBuf.duration, ended, error: this.rallyError };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // First-mission story cutscene (70 BPM supplied tracks)
+  //   buildup     loops under the narration; cut off the moment the story cuts to the track
+  //   introStart  beat-locked one-shot on the starting-grid B-roll; GO lands on its last sample
+  //   loop        looping race music that continues the song from GO (startMusic('firstMission'))
+  // ---------------------------------------------------------------------------------------
+  _stopCue(cue) {
+    if (!cue) return;
+    try { cue.src.onended = null; cue.src.stop(); } catch { /* ignore */ }
+    try { cue.src.disconnect(); } catch { /* ignore */ }
+    try { cue.gain.disconnect(); } catch { /* ignore */ }
+  }
+
+  _hardStopLoopMusic() {
+    this._stopCue(this._loopMusic);
+    this._loopMusic = null;
+  }
+
+  _stopCutsceneIntro() {
+    this._stopCue(this._cutsceneIntro);
+    this._cutsceneIntro = null;
+  }
+
+  _stopCutsceneLoop() {
+    this._stopCue(this._cutsceneLoop);
+    this._cutsceneLoop = null;
+  }
+
+  /**
+   * GO: adopt the race loop that was queued on the exact sample the intro cue ends, so the
+   * song continues with no gap even if this call runs a little late. False when none is queued.
+   */
+  handOffCutsceneLoop() {
+    const loop = this._cutsceneLoop;
+    if (!loop) return false;
+    this._cutsceneLoop = null;
+    this._claimMusic();
+    this._hardStopSynth();
+    this._hardStopMenuChain();
+    this._stopCutsceneIntro();
+    this.stopCutsceneBuildup();
+    this._loopMusic = loop;
+    this.music = { mode: 'race', source: 'audio', timer: null, track: 'cutscene.loop' };
+    return true;
+  }
+
+  /** Start (or restart) the story buildup track under the cutscene text. Loops while the text runs. */
+  playCutsceneBuildup() {
+    this.stopCutsceneBuildup();
+    if (!this.ensure() || !this.ctx) return false;
+    const buf = this.buffers.get('cutscene.buildup');
+    if (!buf) return false;
+    try { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); } catch { /* ignore */ }
+    try {
+      const ctx = this.ctx;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      src.connect(gain).connect(this.musicBus);
+      src.start();
+      this._cutsceneBuildup = { src, gain };
+      return true;
+    } catch { return false; }
+  }
+
+  /** Cut the buildup immediately (the story advances into the starting-grid cue). */
+  stopCutsceneBuildup() {
+    this._stopCue(this._cutsceneBuildup);
+    this._cutsceneBuildup = null;
+  }
+
+  /**
+   * Start the beat-locked intro cue on the audio clock. Returns its length and the lead time
+   * until the first sample, so the race camera, countdown and GO follow the same clock.
+   */
+  startCutsceneIntro() {
+    this._stopCutsceneIntro();
+    this._stopCutsceneLoop();
+    if (!this.ensure() || !this.ctx) return null;
+    const buf = this.buffers.get('cutscene.introStart');
+    if (!buf) return null;
+    try { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); } catch { /* ignore */ }
+    try {
+      const ctx = this.ctx;
+      const when = ctx.currentTime + 0.03;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      src.connect(gain).connect(this.musicBus);
+      src.start(when);
+      this._cutsceneIntro = { src, gain, startAt: when, duration: buf.duration };
+      // Queue the race loop on the exact sample where the cue ends: the song continues through
+      // GO with no gap, independent of when the frame loop or timers get to start the run.
+      const loopBuf = this.buffers.get('cutscene.loop');
+      if (loopBuf) {
+        const loopSrc = ctx.createBufferSource();
+        loopSrc.buffer = loopBuf;
+        loopSrc.loop = true;
+        const loopGain = ctx.createGain();
+        loopGain.gain.value = 1;
+        loopSrc.connect(loopGain).connect(this.musicBus);
+        const loopAt = when + buf.duration;
+        loopSrc.start(loopAt);
+        this._cutsceneLoop = { src: loopSrc, gain: loopGain, startAt: loopAt };
+      }
+      return { duration: buf.duration, lead: Math.max(0, when - ctx.currentTime) };
+    } catch { return null; }
   }
 }

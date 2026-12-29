@@ -42,6 +42,24 @@ const TOUCH_STEER_KEY = 'vantage-race-club.touchSteer.v1';
 const TOUCH_STEER_MODES = ['slider', 'buttons', 'wheel'];
 const TOUCH_WHEEL_MAX_RAD = (110 * Math.PI) / 180; // wheel rotation at full lock
 
+// First-mission story cutscene narration (fresh save only, before the first event).
+// Each line advances on A / Enter / click. The room behind fades in after the first line and
+// fades back to black under the last one.
+const CUTSCENE_LINES = [
+  'Finally...',
+  'You made it into the club.',
+  'You have a lot of things ahead of you...',
+  "But that hasn't stopped you, hasn't it?",
+  "That doesn't meant its gonna be easy, though.",
+  'You have ranks to climb,',
+  'People to beat,',
+  'Races to win...',
+  'You are in...',
+  'But you have to fight to STAY in.'
+];
+const CUTSCENE_FADE_IN_MS = 3200;    // slow fade from black into the dark-room car B-roll
+const CUTSCENE_FADE_BLACK_MS = 2600; // slow fade back to black under the last line
+
 const miniCache = new Map();
 function getMiniPath(trackId) {
   if (miniCache.has(trackId)) return miniCache.get(trackId);
@@ -100,6 +118,7 @@ export class UIManager {
     this.garageFilter = 'all';
     this.garagePreviewId = null;
     this.startOverlayOpen = false;
+    this.cutscene = null;
     this.missionCategory = 'all';
     this.selectedMissionId = null;
     this.selectedTrackId = TRACKS[0].id;
@@ -235,7 +254,7 @@ export class UIManager {
     const modalOpen = !!this.modalRoot.querySelector('.modal-layer.open');
     this.root.classList.toggle('is-hud', this.hudActive);
     this.root.classList.toggle('is-boot', this.screen === 'boot');
-    this.root.classList.toggle('no-chrome', modalOpen || this.loading || this.hudActive || this.screen === 'boot');
+    this.root.classList.toggle('no-chrome', modalOpen || this.loading || this.hudActive || this.screen === 'boot' || this.screen === 'cutscene');
   }
 
   /**
@@ -294,7 +313,8 @@ export class UIManager {
         timeattack: 'Pick a circuit. LB / RB step through tracks.',
         records: 'LB / RB switch record tabs.',
         settings: 'Use UP / DOWN to choose a row. LEFT / RIGHT changes its value.',
-        credits: 'Back returns to the main menu.'
+        credits: 'Back returns to the main menu.',
+        cutscene: 'Press A or ENTER to continue.'
       }[this.screen] || '';
     }
     const garageMission = this.screen === 'garage' && !this.startOverlayOpen ? this._garageMission() : null;
@@ -426,6 +446,7 @@ export class UIManager {
 
   handleBack() {
     if (this.loading || this.transitioning || this.splashing || this.remapping || this.hudActive) return;
+    if (this.screen === 'cutscene') return; // the story plays through: Next only
     if (this.modalRoot.querySelector('.compare-layer.open')) { this.closeCompare(); return; }
     if (this.modalRoot.querySelector('.pause-layer.open')) { this.game.resumeFromPause(); return; }
     if (this.modalRoot.querySelector('.result-layer.open')) { this.game.returnToRaceParent('result'); return; }
@@ -662,6 +683,7 @@ export class UIManager {
       case 'menu': game.handleMainMenu(data.menu); break;
       case 'go-main': game.showMain(); break;
       case 'boot-enter': game.enterGame(); break;
+      case 'cutscene-next': this.advanceCutscene(); break;
       case 'mission-type':
         // Choosing a race type loads the event section through the normal room transition.
         game.audio.sfx('confirm');
@@ -841,6 +863,84 @@ export class UIManager {
   revealBoot() {
     if (this._bootRevealFn) this._bootRevealFn();
     else this.screenRoot?.querySelector('.boot-screen')?.classList.add('reveal');
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // First-mission story cutscene (fresh save, before the first event)
+  // ---------------------------------------------------------------------------------------
+  /** Show the narration screen: black with the first line, and the buildup track under it. */
+  showCutscene() {
+    this._unmountReact();
+    this.hudActive = false;
+    this.hudEl = null;
+    this.hudRoot.innerHTML = '';
+    this.hideModals();
+    this.screen = 'cutscene';
+    this.missionTypePicker = false;
+    this.cutscene = { index: 0, phase: 'black', busy: false };
+    this.root.classList.remove('is-hud', 'is-boot', 'hud-wait');
+    const prompt = this._isTouchUI()
+      ? 'TAP TO CONTINUE'
+      : '<kbd>A</kbd><span class="cs-sep"></span><kbd>ENTER</kbd> CONTINUE';
+    this.screenRoot.innerHTML = `
+      <section class="screen cutscene-screen active" aria-live="polite">
+        <div class="cs-backdrop" aria-hidden="true"></div>
+        <div class="cs-shade" aria-hidden="true"></div>
+        <div class="cs-bars" aria-hidden="true"></div>
+        <button class="cutscene-advance" type="button" data-focus data-focus-key="cutscene:next" data-action="cutscene-next" data-help="Press A or ENTER to continue." aria-label="Continue">
+          <span class="cs-line" id="cs-line"></span>
+          <span class="cs-prompt" id="cs-prompt">${prompt}</span>
+        </button>
+      </section>`;
+    this._csBackdrop = this.screenRoot.querySelector('.cs-backdrop');
+    this._csLine = document.getElementById('cs-line');
+    this._renderCutsceneLine();
+    this._renderChrome();
+    this.focus.refresh('cutscene:next');
+    this.game.audio.playCutsceneBuildup();
+  }
+
+  _renderCutsceneLine() {
+    const c = this.cutscene;
+    const el = this._csLine;
+    if (!c || !el) return;
+    el.textContent = CUTSCENE_LINES[c.index] || '';
+    el.classList.remove('in');
+    void el.offsetWidth; // restart the line fade-in
+    el.classList.add('in');
+  }
+
+  /** Next: advance one line. First Next fades into the dark-room B-roll, last Next cuts to the race. */
+  advanceCutscene() {
+    const c = this.cutscene;
+    if (this.screen !== 'cutscene' || !c || c.busy) return;
+    if (c.index >= CUTSCENE_LINES.length - 1) {
+      c.busy = true;
+      this.game.startFirstMissionCutscene();
+      return;
+    }
+    c.index++;
+    if (c.index === 1) this._cutsceneFadeToScene();
+    else if (c.index === CUTSCENE_LINES.length - 1) this._cutsceneFadeToBlack();
+    this._renderCutsceneLine();
+  }
+
+  _cutsceneFadeToScene() {
+    const c = this.cutscene;
+    const bd = this._csBackdrop;
+    if (!c || !bd) return;
+    c.phase = 'broll';
+    bd.style.transition = `opacity ${CUTSCENE_FADE_IN_MS}ms ease`;
+    bd.style.opacity = '0';
+  }
+
+  _cutsceneFadeToBlack() {
+    const c = this.cutscene;
+    const bd = this._csBackdrop;
+    if (!c || !bd) return;
+    c.phase = 'black';
+    bd.style.transition = `opacity ${CUTSCENE_FADE_BLACK_MS}ms cubic-bezier(.45, 0, .25, 1)`;
+    bd.style.opacity = '1';
   }
 
   _mainViewProps() {
@@ -2379,6 +2479,8 @@ export class UIManager {
   showHud(info) {
     this.hideModals();
     this.hudActive = true;
+    // Story intro race: the HUD waits, hidden, until the camera eases back to the car.
+    this.root.classList.toggle('hud-wait', !!info.hudWait);
     this._hudBeforePause = false;
     this.screen = 'race';
     this.resultOpen = false;
@@ -2425,6 +2527,8 @@ export class UIManager {
   updateHud(hud) {
     if (!this.hudActive || !this.hudEl) return;
     this.currentHud = hud;
+    if (hud.hudReveal === null || hud.hudReveal === undefined) this.root.classList.remove('hud-wait');
+    else this.root.classList.toggle('hud-wait', !hud.hudReveal);
     const e = this.hudEl;
     this._setHudText('hud-time', formatTime(hud.timeMs));
 

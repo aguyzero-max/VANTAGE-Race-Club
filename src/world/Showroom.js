@@ -79,6 +79,17 @@ export const MENU_SHOTS = [
 ];
 
 /**
+ * Story-cutscene b-roll: a very dark room where only the car's silhouette reads. Each shot
+ * drifts very slowly around the stationary car (text overlays the centre, so shift stays 0).
+ */
+export const CUTSCENE_SHOTS = [
+  { az: 0.55,  yaw: 0.35,  r: 8.8, h: 1.15, fov: 34, look: 0.82, fwd: 0.2,  shift: 0, sweep: 0.34,  push: -1.0, rise: 0.06,  spin: 0.035, dur: 6.4 },
+  { az: 1.45,  yaw: -0.40, r: 7.4, h: 0.72, fov: 32, look: 0.72, fwd: 0.4,  shift: 0, sweep: -0.30, push: -0.5, rise: 0.08,  spin: 0.030, dur: 5.8 },
+  { az: -0.35, yaw: 0.90,  r: 9.2, h: 2.25, fov: 35, look: 0.88, fwd: 0.0,  shift: 0, sweep: 0.26,  push: -0.8, rise: -0.18, spin: 0.028, dur: 6.6 },
+  { az: 2.35,  yaw: -1.20, r: 6.8, h: 0.90, fov: 31, look: 0.80, fwd: -0.3, shift: 0, sweep: -0.24, push: -0.4, rise: 0.06,  spin: 0.020, dur: 5.6 }
+];
+
+/**
  * Animated 3D showroom used behind the main menu and garage.
  * The car sits on a turntable; camera orbit, moving spots, holo rings, screens and particles
  * keep the scene alive without pulling attention away from the UI. The main menu cuts
@@ -107,6 +118,7 @@ export class Showroom {
     this.carMesh = null;
     this._shotIndex = 0;
     this._shotT = 0;
+    this._dark = 0;
 
     this.accentMaterials = [];
     this.blueMaterials = [];
@@ -161,6 +173,7 @@ export class Showroom {
     glow.rotation.x = -Math.PI / 2;
     glow.position.set(0, 0.016, -0.6);
     glow.renderOrder = 1;
+    this.floorGlow = glow;
     this.scene.add(glow);
   }
 
@@ -214,8 +227,10 @@ export class Showroom {
   }
 
   _buildLighting() {
-    this.scene.add(new THREE.HemisphereLight(0x94b6ff, 0x040507, 0.55));
-    this.scene.add(new THREE.AmbientLight(0x26364d, 0.55));
+    this.hemiLight = new THREE.HemisphereLight(0x94b6ff, 0x040507, 0.55);
+    this.ambientLight = new THREE.AmbientLight(0x26364d, 0.55);
+    this.scene.add(this.hemiLight);
+    this.scene.add(this.ambientLight);
 
     const key = new THREE.SpotLight(0xffffff, 1100, 42, 0.52, 0.65, 2);
     key.position.set(5.5, 10.5, 6.2);
@@ -245,6 +260,7 @@ export class Showroom {
     const front = new THREE.DirectionalLight(0xdfeaff, 1.25);
     front.position.set(3, 5, 9);
     this.scene.add(front);
+    this.frontLight = front;
   }
 
   _buildDisplays() {
@@ -356,6 +372,11 @@ export class Showroom {
       this._shotIndex = 0;
       this._shotT = 0;
       this.turntable = MENU_SHOTS[0].yaw;
+    } else if (mode === 'cutscene') {
+      // Story cutscene: start the slow dark-room b-roll from its first shot.
+      this._shotIndex = 0;
+      this._shotT = 0;
+      this.turntable = CUTSCENE_SHOTS[0].yaw;
     }
   }
 
@@ -387,6 +408,7 @@ export class Showroom {
     this.time += dt;
     const t = this.time;
     const menu = this.mode === 'menu';
+    const cutscene = this.mode === 'cutscene';
 
     // Turntable + a small spin kick when the vehicle changes.
     this.swapT = Math.min(1, this.swapT + dt * 2.2);
@@ -403,6 +425,16 @@ export class Showroom {
         shot = MENU_SHOTS[this._shotIndex];
         this.turntable = shot.yaw;
       }
+    } else if (cutscene) {
+      // Story cutscene: slow b-roll shots of the car in a very dark room.
+      this._shotT += dt;
+      shot = CUTSCENE_SHOTS[this._shotIndex];
+      if (this._shotT >= shot.dur) {
+        this._shotT -= shot.dur;
+        this._shotIndex = (this._shotIndex + 1) % CUTSCENE_SHOTS.length;
+        shot = CUTSCENE_SHOTS[this._shotIndex];
+        this.turntable = shot.yaw;
+      }
     } else {
       if (Math.abs(orbitInput) > 0.04) {
         this.orbitTarget += orbitInput * dt * 1.45;
@@ -412,8 +444,8 @@ export class Showroom {
       }
       this.orbit += (this.orbitTarget - this.orbit) * (1 - Math.exp(-4.5 * dt));
     }
-    const spinSpeed = menu ? shot.spin : (this.carouselPause ? 0.0 : (this.carouselBoost ? 0.34 : 0.2));
-    this.turntable += (spinSpeed + (menu ? 0 : swapSpin)) * dt;
+    const spinSpeed = shot ? shot.spin : (this.carouselPause ? 0.0 : (this.carouselBoost ? 0.34 : 0.2));
+    this.turntable += (spinSpeed + (shot ? 0 : swapSpin)) * dt;
     if (this.carRoot) {
       this.carRoot.rotation.y = this.turntable;
       // The menu shows each shot fully framed; the garage keeps the swell on a car swap.
@@ -476,6 +508,26 @@ export class Showroom {
       mat.opacity = 0.28 + 0.34 * (0.5 + 0.5 * Math.sin(t * 1.3 - i * 0.65));
     });
     this.outerRing.rotation.z += dt * 0.035;
+
+    // Very dark room for the story cutscene: only a thin rim keeps the car's silhouette readable.
+    this._dark += ((cutscene ? 1 : 0) - this._dark) * (1 - Math.exp(-3.2 * dt));
+    const dark = this._dark;
+    const dim = (v, to) => v + (to - v) * dark;
+    const fade = 1 - 0.975 * dark;
+    this.keyLight.intensity = dim(this.keyLight.intensity, 7);
+    this.fillLight.intensity = dim(this.fillLight.intensity, 3);
+    this.rimLight.intensity = dim(this.rimLight.intensity, 115);
+    this.travelLight.intensity = dim(this.travelLight.intensity, 2);
+    this.frontLight.intensity = dim(this.frontLight.intensity, 0.03);
+    this.hemiLight.intensity = dim(this.hemiLight.intensity, 0.025);
+    this.ambientLight.intensity = dim(this.ambientLight.intensity, 0.02);
+    this.scene.environmentIntensity = 1 - 0.985 * dark;
+    for (const item of this.accentMaterials) item.mat.opacity *= fade;
+    for (const item of this.blueMaterials) item.mat.opacity *= fade;
+    this.leftScreen.material.opacity = fade;
+    this.rightScreen.material.opacity = fade;
+    if (this.floorGlow) this.floorGlow.material.opacity = 0.9 * fade;
+    if (this.particles) this.particles.material.opacity = 0.6 * fade;
 
     // Particles drift upward and wrap.
     if (this.particles) {

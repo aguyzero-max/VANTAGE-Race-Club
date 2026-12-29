@@ -6,10 +6,28 @@ import { RallyShow } from './RallyShow.js';
 import { CameraController } from './CameraController.js';
 import { MUSIC_BY_ID } from '../data/music.js';
 import { CONFIG } from '../data/config.js';
-import { clamp, damp } from './utils.js';
+import { clamp, damp, lerp } from './utils.js';
 
 const PHYSICS_STEP = 1 / 120;
 const COUNTDOWN_SECONDS = 3.0;
+// First-mission story cutscene: the starting-grid B-roll cuts on this tempo (70 BPM).
+const CUTSCENE_TEMPO = 70;
+const CUTSCENE_FALLBACK_SECONDS = 13.728; // CutsceneIntroSTART.wav length when the cue is unavailable
+const CUTSCENE_SHOT_BEATS = 2;            // beats per B-roll shot before the halfway hero view
+const CUTSCENE_HERO_HOLD = 0.4;           // seconds kept free after the halfway point before easing back
+const CUTSCENE_EASE_MAX = 3.0;            // longest ease back to the normal driving camera
+const CUTSCENE_EASE_LIFT = 4.6;           // crane height over the car during the ease back
+
+// Starting-line B-roll shots around the player's car (fwd along the nose, side to the right, up).
+const CINE_SHOTS = [
+  { from: { fwd: 7.8, side: 4.4, up: 0.62 }, to: { fwd: 6.5, side: 3.6, up: 0.78 }, look: { fwd: 0.4, side: 0, up: 0.62 }, fov: 38 },
+  { from: { fwd: -7.6, side: -4.2, up: 1.05 }, to: { fwd: -6.4, side: -3.4, up: 1.28 }, look: { fwd: 0.8, side: 0, up: 0.72 }, fov: 40 },
+  { from: { fwd: -0.6, side: 8.6, up: 0.56 }, to: { fwd: 0.9, side: 7.6, up: 0.74 }, look: { fwd: 0.3, side: 0, up: 0.66 }, fov: 34 },
+  { from: { fwd: 4.6, side: -2.4, up: 0.5 }, to: { fwd: 3.7, side: -1.6, up: 0.62 }, look: { fwd: 0.5, side: 0, up: 0.62 }, fov: 36 }
+];
+// Halfway view: the camera faces the car head-on, then eases back to the chase rig.
+const CINE_HERO_SHOT = { from: { fwd: 7.6, side: 0, up: 1.18 }, to: { fwd: 6.8, side: 0, up: 1.05 }, look: { fwd: 0.2, side: 0, up: 0.74 }, fov: 36 };
+const easeInOutCubic = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
 
 /**
  * Owns a single race: fixed-step simulation, timing, checkpoints, laps, ghosts,
@@ -32,10 +50,11 @@ export class RaceManager {
     this.visualRoll = 0;
     this.visualPitch = 0;
     this._boundKey = null;
+    this.cine = null;
   }
 
   get save() { return this.saveManager.data; }
-  get isActive() { return ['loading', 'countdown', 'running'].includes(this.state); }
+  get isActive() { return ['loading', 'cinematic', 'countdown', 'running'].includes(this.state); }
   get isFinished() { return ['finished', 'failed'].includes(this.state); }
 
   /**
@@ -57,10 +76,15 @@ export class RaceManager {
     this.musicWarning = '';
     this.laps = this.mission ? Math.max(1, this.mission.laps || 1) : this.trackDef.laps;
     if (this.isMusic) this.laps = 99;
+    // Story intro race: starting-grid B-roll before the countdown, with supplied 70 BPM music.
+    this.cineIntro = !!config.cutsceneIntro;
+    this.firstMissionLoop = !!config.firstMissionLoop && !this.isMusic;
+    this.cine = null;
     this.checkpoints = this.trackDef.checkpoints || [];
     this.cpCount = this.checkpoints.length;
 
     // Reset run state before any await, so no stale HUD can leak through.
+    this._clearGoTimer();
     this.state = 'loading';
     this.paused = false;
     this.accumulator = 0;
@@ -169,20 +193,146 @@ export class RaceManager {
       this.lastSectionName = null;
     }
 
-    // Audio layers.
-    if (!this.isMusic) this.audio.startMusic('race');
-    this.audio.startEngine(this.vehicleView.base.engineAudio);
+    // Audio layers. The story intro race waits for its beat-locked cue (see beginCutsceneIntro).
+    if (!this.isMusic && !this.cineIntro) this.audio.startMusic(this._raceMusicName());
+    if (!this.cineIntro) this.audio.startEngine(this.vehicleView.base.engineAudio);
     this.audio.updateAmbient(this.trackDef.theme, true);
 
     this._syncVisualImmediate();
     this.cameraCtrl.snap(this.physics);
     this.world.update(0, 0, null, 0);
+    if (this.cineIntro) {
+      this.cine = { t0: performance.now(), duration: CUTSCENE_FALLBACK_SECONDS, ready: false, uiShown: false };
+      this.state = 'cinematic';
+      this.countdown = COUNTDOWN_SECONDS;
+      this._lastCountdownBeep = 4;
+      this._applyCineShot(CINE_SHOTS[0], 0);
+      this.cb.onStart?.(this.getHudState());
+      this._emitHud();
+      return { musicMode: this.musicMode, musicWarning: this.musicWarning };
+    }
     this.state = 'countdown';
     this.countdown = COUNTDOWN_SECONDS;
     this._lastCountdownBeep = 4;
     this.cb.onStart?.(this.getHudState());
     this._emitHud();
     return { musicMode: this.musicMode, musicWarning: this.musicWarning };
+  }
+
+  _raceMusicName() { return this.firstMissionLoop ? 'firstMission' : 'race'; }
+
+  /**
+   * Called right after start() when the beat-locked intro cue begins: the cutscene clock is
+   * anchored to the cue's first sample so the camera cuts, countdown and GO follow the music.
+   */
+  beginCutsceneIntro(timing = null) {
+    if (!this.cine) return;
+    const duration = timing && timing.duration > 1 ? timing.duration : CUTSCENE_FALLBACK_SECONDS;
+    const lead = timing && timing.lead > 0 ? timing.lead : 0;
+    this.cine = { t0: performance.now() + lead * 1000, duration, ready: true, uiShown: false };
+    this._applyCineShot(CINE_SHOTS[0], 0);
+    // GO timer: the loop music and the GO flash fire on the cue's last sample even when a
+    // frame runs late (the frame loop also starts the run when it reaches the same moment).
+    this._clearGoTimer();
+    const cine = this.cine;
+    this._goTimer = setTimeout(() => {
+      this._goTimer = null;
+      if (this.cine !== cine || this.state === 'running') return;
+      if (this.state === 'cinematic') {
+        this.cameraCtrl.snap(this.physics);
+        this.audio.startEngine(this.vehicleView.base.engineAudio);
+      }
+      this.countdown = 0;
+      this._startGo();
+      this._emitHud();
+    }, Math.max(0, this.cine.t0 + duration * 1000 - performance.now()));
+    this._emitHud();
+  }
+
+  _clearGoTimer() {
+    if (this._goTimer) { clearTimeout(this._goTimer); this._goTimer = null; }
+  }
+
+  _cineElapsed() {
+    if (!this.cine) return 0;
+    return Math.max(0, (performance.now() - this.cine.t0) / 1000);
+  }
+
+  /** A point in starting-line space: fwd along the car's nose, side to its right, up from the car. */
+  _cinePoint(fwd, side, up) {
+    const p = this.physics;
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    const rx = Math.cos(p.yaw), rz = -Math.sin(p.yaw);
+    return {
+      x: p.position.x + fx * fwd + rx * side,
+      y: p.position.y + up,
+      z: p.position.z + fz * fwd + rz * side
+    };
+  }
+
+  _applyCineShot(shot, u) {
+    const a = shot.from, b = shot.to;
+    const pos = this._cinePoint(lerp(a.fwd, b.fwd, u), lerp(a.side, b.side, u), lerp(a.up, b.up, u));
+    const look = this._cinePoint(shot.look.fwd, shot.look.side, shot.look.up);
+    this.camera.position.set(pos.x, pos.y, pos.z);
+    this.camera.lookAt(look.x, look.y, look.z);
+    if (this.camera.fov !== shot.fov) {
+      this.camera.fov = shot.fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /**
+   * Starting-grid cutscene (state 'cinematic'), timed to the intro cue:
+   *   0 .. half       B-roll shots of the car on the starting line, hard cut every 2 beats (70 BPM)
+   *   half .. hold    camera faces the car head-on
+   *   hold .. D - 3   eases back (ease in-out) to the normal driving camera; the HUD fades in
+   *   D - 3 .. D      the usual 3-2-1 countdown; GO lands on the last sample of the cue
+   */
+  _updateCinematic(stepDt) {
+    const cine = this.cine;
+    const D = cine.duration;
+    const t = this._cineElapsed();
+    const half = D / 2;
+    const cueEnd = Math.max(half + 0.5, D - COUNTDOWN_SECONDS);
+    const easeDur = Math.max(0.5, Math.min(CUTSCENE_EASE_MAX, cueEnd - half - CUTSCENE_HERO_HOLD));
+    const easeStart = cueEnd - easeDur;
+    const showUi = t >= easeStart;
+    if (showUi !== cine.uiShown) cine.uiShown = showUi;
+    const camInfo = { countdown01: null, drifting: false, offRoad: false, steer: 0, fovBoost: 0 };
+    const shotDur = (60 / CUTSCENE_TEMPO) * CUTSCENE_SHOT_BEATS;
+
+    if (t >= cueEnd) {
+      // Hand over to the countdown (which keeps reading the cue clock); the engine wakes up.
+      this.state = 'countdown';
+      this.countdown = Math.max(0, D - t);
+      this._lastCountdownBeep = 4;
+      this.audio.startEngine(this.vehicleView.base.engineAudio);
+      this.cameraCtrl.update(stepDt, this.physics, camInfo);
+    } else {
+      if (t < half) {
+        // B-roll: one shot per 2 beats, each shot drifting slowly.
+        const idx = Math.min(CINE_SHOTS.length - 1, Math.floor(t / shotDur));
+        const u = clamp((t - idx * shotDur) / shotDur, 0, 1);
+        this.cameraCtrl.update(stepDt, this.physics, camInfo);
+        this._applyCineShot(CINE_SHOTS[idx], u);
+      } else if (t < easeStart) {
+        const u = clamp((t - half) / Math.max(0.001, easeStart - half), 0, 1);
+        this.cameraCtrl.update(stepDt, this.physics, camInfo);
+        this._applyCineShot(CINE_HERO_SHOT, u);
+      } else {
+        // Camera faces the car, then eases back into the chase rig (ease in-out) in a crane
+        // move that lifts over the car instead of passing through it.
+        const b = easeInOutCubic(clamp((t - easeStart) / easeDur, 0, 1));
+        const h = CINE_HERO_SHOT;
+        const pos = this._cinePoint(h.to.fwd, h.to.side, h.to.up);
+        const look = this._cinePoint(h.look.fwd, h.look.side, h.look.up);
+        this.cameraCtrl.update(stepDt, this.physics, { ...camInfo, camOverride: { pos, look, fov: h.fov, blend: b, lift: CUTSCENE_EASE_LIFT } });
+      }
+    }
+    this.view.setRaceState({ beatState: null, activeCheckpoint: 0, show: null });
+    this.audio.updateVehicle({ speedKmh: 0, rpm: 0.12, throttle: 0, brake: 0, speedRatio: 0, drifting: false, slip: 0 });
+    this._emitHud();
   }
 
   _computeReference() {
@@ -209,11 +359,16 @@ export class RaceManager {
   }
 
   _startGo() {
+    this._clearGoTimer();
     this.state = 'running';
     this.simTime = 0;
     this.accumulator = 0;
     this.goFlash = 0.9;
     this.lastLapStart = 0;
+    this.cine = null;
+    // First mission: adopt the race loop that was queued on the exact sample the intro cue
+    // ends (fall back to starting it now if it was not queued).
+    if (this.firstMissionLoop && !this.audio.handOffCutsceneLoop?.()) this.audio.startMusic('firstMission');
     this.audio.sfx('go');
     if (this.isMusic) {
       if (this.musicMode === 'audio') this.audio.resumeRally();
@@ -230,8 +385,15 @@ export class RaceManager {
     const stepDt = Math.min(0.05, Math.max(0, dt));
     if (this.paused) return;
 
+    if (this.state === 'cinematic') {
+      if (this.cine?.ready) this._updateCinematic(stepDt);
+      return;
+    }
+
     if (this.state === 'countdown') {
-      this.countdown -= stepDt;
+      // After the story cutscene the countdown reads the cue clock, so GO lands on its last sample.
+      if (this.cine) this.countdown = Math.max(0, this.cine.duration - this._cineElapsed());
+      else this.countdown -= stepDt;
       if (this.countdown <= 0) {
         this.countdown = 0;
         this._startGo();
@@ -241,7 +403,7 @@ export class RaceManager {
         this._lastCountdownBeep = cdNumber;
         if (cdNumber >= 1 && cdNumber <= 3) this.audio.sfx('countdown');
       }
-      const info = { countdown01: clamp(1 - this.countdown / COUNTDOWN_SECONDS, 0, 1), drifting: false, offRoad: false, steer: 0, fovBoost: 0 };
+      const info = { countdown01: this.cine ? null : clamp(1 - this.countdown / COUNTDOWN_SECONDS, 0, 1), drifting: false, offRoad: false, steer: 0, fovBoost: 0 };
       this.cameraCtrl.update(stepDt, this.physics, info);
       this.view.setRaceState({ beatState: null, activeCheckpoint: 0, show: null });
       this.audio.updateVehicle({ speedKmh: 0, rpm: 0.12, throttle: 0, brake: 0, speedRatio: 0, drifting: false, slip: 0 });
@@ -528,6 +690,8 @@ export class RaceManager {
       timeMs: Math.round(this.simTime * 1000),
       countdown: this.state === 'countdown' ? Math.max(1, Math.ceil(this.countdown)) : 0,
       countdownRaw: this.countdown, goFlash: this.goFlash,
+      // Story cutscene: the HUD stays hidden until the camera starts easing back (null = show).
+      hudReveal: this.cine ? (this.cine.uiShown ? 1 : 0) : null,
       delta: this.ghostDelta, bestLapMs: this.bestLapMs, lastLapMs: this.lastLapMs, lapTimes: this.lapTimes,
       previousBest: ref.previousBest, thresholds: ref.thresholds, scoreType: ref.scoreType, scoreValue,
       topSpeed: Math.round(this.topSpeed), musicScore: Math.round(this.musicScore), beatState: this.beatState,
@@ -632,6 +796,7 @@ export class RaceManager {
 
   /** Pause the live run. Safe to call in countdown or running states. */
   pause() {
+    if (this.cine) return false; // no pause while the story cutscene plays
     if (this.paused || !['countdown', 'running'].includes(this.state)) return false;
     this.paused = true;
     this.audio.stopEngine();
@@ -648,7 +813,7 @@ export class RaceManager {
     this.paused = false;
     this.prevReset = this.input.getDrive().reset;
     this.audio.startEngine(this.vehicleView.base.engineAudio);
-    if (!this.isMusic) this.audio.startMusic('race');
+    if (!this.isMusic) this.audio.startMusic(this._raceMusicName());
     if (this.state === 'running') this.beatSync?.resume();
     this._emitHud();
     return true;
@@ -656,9 +821,11 @@ export class RaceManager {
 
   /** Abandon the current run and stop all its audio. */
   abort() {
-    const wasLive = ['countdown', 'running'].includes(this.state);
+    this._clearGoTimer();
+    const wasLive = ['cinematic', 'countdown', 'running'].includes(this.state);
     this.state = 'idle';
     this.paused = false;
+    this.cine = null;
     this.beatSync?.stop?.();
     this.audio.stopAllRaceAudio();
     this.audio.stopMusic();

@@ -47,7 +47,9 @@ function createDefaultSave() {
       perfectRuns: 0, personalRecords: 0, totalVxp: 0, totalCredits: 0, distanceKm: 0, races: 0
     },
     settings: deepClone(CONFIG.defaultSettings),
-    academySeen: false
+    academySeen: false,
+    // Story flags: introDone is false on a fresh save, so the first Play opens the cutscene once.
+    story: { introDone: false }
   };
 }
 
@@ -71,6 +73,11 @@ export class SaveManager {
         merged.vehicles[v.id].upgrades = { ...emptyUpgrades(), ...(merged.vehicles[v.id].upgrades || {}) };
       }
       if (!VEHICLE_BY_ID[merged.selectedVehicle]) merged.selectedVehicle = 'falcon_s';
+      // Saves written before the story cutscene existed: players who already raced skip it.
+      if (!parsed.story) {
+        const raced = (Number(merged.stats?.races) || 0) + (Number(merged.stats?.missionsAttempted) || 0) > 0;
+        merged.story = { introDone: raced };
+      }
       return merged;
     } catch (err) {
       console.warn('[VANTAGE] Save data could not be read. Starting a fresh profile.', err);

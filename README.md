@@ -140,6 +140,26 @@ portrait works too.
   rules gets a red CAR NOT ELIGIBLE pill with the reasons listed under the car card; pressing
   it repeats the reason as a toast and does not start the race. Free garage visits from the
   main menu and Time Attack's garage never show the overlay.
+- **First-mission story cutscene (fresh save only)**: on a fresh save, the first Play / Enter at
+  the title screen does not open the main menu. The normal loading transition (fade, black,
+  spinner) opens a black narration screen: "Finally..." appears and
+  `FirstMissionIntroBuildup.wav` starts under it. A / Enter / a click / a tap advances one line
+  at a time (B and Esc do nothing here). The first Next fades slowly from black into slow
+  B-roll of the car in a very dark showroom room, where only its silhouette reads, with the
+  lines "You made it into the club.", "You have a lot of things ahead of you...", "But that
+  hasn't stopped you, hasn't it?", "That doesn't meant its gonna be easy, though.", "You have
+  ranks to climb,", "People to beat,", "Races to win..." and "You are in...". Next on "You are
+  in..." shows "But you have to fight to STAY in." while the room fades slowly back to black.
+  The last Next cuts the buildup and opens the first event (First Light, Metropolis, with the
+  chosen car) through the loading screen. `CutsceneIntroSTART.wav` starts as the track appears:
+  B-roll shots of the car on the starting line cut every 2 beats at 70 BPM for the first half
+  of the track; at half the camera faces the car head-on; it then eases back (ease in-out) in
+  a crane move over the car to the normal driving camera while the HUD fades in. The usual
+  3-2-1 countdown follows, GO lands on the last sample of `CutsceneIntroSTART.wav`, and
+  `FirstMissionLoop.wav` (queued on that exact sample) continues the song as the race music
+  until the race ends. Pause is disabled until GO. The cutscene plays once: the save stores
+  `story.introDone` when the first event starts, so later visits open the main menu, and RETRY
+  or RESTART after the intro go straight to the countdown.
 
 ### Fraud Layer alternate track (exclusive to The Shattering Circle)
 
@@ -252,6 +272,12 @@ All audio listed in `src/data/audio.js` is fetched and decoded once at boot.
   categories, track choice) changes instantly.
 - **Room tracks**: each room has a slot in `ROOM_MUSIC`. Rooms without a supplied file use the
   procedural fallback track.
+- **Story cutscene music**: `public/audio/cutscene/` holds the three 70 BPM WAV tracks
+  (`FirstMissionIntroBuildup.wav` 27.45 s, `CutsceneIntroSTART.wav` 13.73 s,
+  `FirstMissionLoop.wav` 58.30 s). They are added to the boot preload only when the story has
+  not been seen yet, so returning players do not download them. The loop is queued on the audio
+  clock at the exact sample where the intro track ends; if a file is missing the cutscene
+  still runs on a 13.73 s fallback clock and the race uses the procedural track.
 - **Sound effects**: the supplied 23-file SFX pack (`public/sfx/`) is preloaded at boot and
   mapped in `SFX_FILES` with a per-sound loudness balance. It covers menu movement, tabs,
   confirm/back/blocked, positive confirmations, major room enter/back, event launch, notices,
@@ -274,7 +300,8 @@ See `public/audio/README.md` for exactly which files go where and how to add mor
 
 ## Current asset status
 
-- **Supplied and wired**: main menu music — `public/audio/menu/titleintro.ogg`,
+- **Supplied and wired**: story cutscene music — the three WAV files in
+  `public/audio/cutscene/`; main menu music — `public/audio/menu/titleintro.ogg`,
   `introtransistion.ogg`, `titlemain.ogg`; Music Rally song — `public/audio/theshatteringcircle.ogg`
   for The Shattering Circle (9.2 MB OGG, 381.3 s, music ends at 363.43 s); sound effects —
   all 23 files of the supplied pack in `public/sfx/`; engine loops — 12 loops (6 profiles ×
@@ -287,6 +314,27 @@ See `public/audio/README.md` for exactly which files go where and how to add mor
   engine voice, tyre sounds, countdown/beat cues, race music and fallback room music.
 
 ## Verification notes
+
+Story cutscene (checked in the preview browser with a fresh save; the preview machine renders
+in software at about one frame per second, so it is not a test of smooth playback or of
+sample-accurate timing): the title button opens the room transition and lands on the black
+"Finally..." screen (not the main menu) with the buildup track playing and the showroom in its
+dark cutscene mode; A / Enter and clicks advance all ten lines in order; Escape does not leave
+the cutscene; the first Next fades the backdrop from 1 to 0 over 3.2 s into the dark B-roll and
+the last line fades it back to 1 over 2.6 s; every cutscene audio file decoded at boot
+(27.446 s, 13.7277 s, 58.299 s) only on the fresh save. The last Next showed the loading
+screen, then the race in its cutscene state: HUD hidden, B-roll camera on the car at the
+starting line, camera at the car's front (facing the car, HUD still hidden) at the halfway
+split, HUD visible and camera lifting over the car during the ease back, the camera exactly on
+the chase rig (position/fov) when the 3-2-1 countdown began, GO and the race loop music at the
+end of the intro, and First Light running with `story.introDone` saved. The race loop source
+was queued at the same audio-clock sample where the intro cue ends (both 82.672 s), so the
+music continues through GO even when the run starts late. The preview's slow frames meant GO
+appeared about half a second after the cue end in the room, and the first race frame stalled
+for several seconds, so the exact GO-to-last-sample timing and the feel of the camera moves
+still need a check on real hardware with sound on. Not checked: phone/touch layout of the
+cutscene text, reduced-motion behaviour, and the case where an audio file fails to load (the
+fallback path is covered by code, not by a run).
 
 Tested in a desktop Chromium browser: preload and decode of all three menu tracks and all 26
 mapped SFX names (23 unique supplied files, per-sound gains applied); the title loop; the

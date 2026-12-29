@@ -54,6 +54,17 @@ export const ROOM_MUSIC = {
   credits:    { label: 'Credits',        file: null, proc: 'menu' }
 };
 
+// First-mission story cutscene music (all 70 BPM, supplied WAV files in public/audio/cutscene/).
+//   buildup     loops under the narration text until the player advances past the last line
+//   introStart  beat-locked one-shot on the starting-grid B-roll; GO lands on its last sample
+//   loop        race music that continues the song from GO
+// Only loaded at boot when the story has not been seen yet (fresh save).
+export const CUTSCENE_AUDIO = {
+  buildup: { id: 'cutscene.buildup', urls: ['audio/cutscene/FirstMissionIntroBuildup.wav'] },
+  introStart: { id: 'cutscene.introStart', urls: ['audio/cutscene/CutsceneIntroSTART.wav'] },
+  loop: { id: 'cutscene.loop', urls: ['audio/cutscene/FirstMissionLoop.wav'] }
+};
+
 // Sound effect name -> file path under public/sfx/ and a loudness balance gain.
 export const SFX_FILES = {
   // Navigation and menus
@@ -110,9 +121,14 @@ export const ROOM_TRANSITION = {
   fadeInMs: 520
 };
 
-/** Build the full preload list: menu tracks, room tracks, Music Rally files and SFX. */
-export function buildPreloadManifest(musicTracks = []) {
+/** Build the full preload list: menu tracks, room tracks, Music Rally files, SFX and (fresh save) cutscene music. */
+export function buildPreloadManifest(musicTracks = [], { cutscene = false } = {}) {
   const entries = [];
+  if (cutscene) {
+    for (const def of Object.values(CUTSCENE_AUDIO)) {
+      entries.push({ id: def.id, urls: def.urls.slice(), group: 'cutscene' });
+    }
+  }
   for (const key of ['titleIntro', 'introTransition', 'titleMain']) {
     const entry = MENU_MUSIC[key];
     if (entry?.urls?.length) entries.push({ id: entry.id, urls: entry.urls.slice(), group: 'menu' });

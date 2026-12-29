@@ -13,6 +13,7 @@ import { CONFIG } from './data/config.js';
 import { TRACKS, TRACK_BY_ID } from './data/tracks.js';
 import { VEHICLES } from './data/vehicles.js';
 import { MUSIC_TRACKS } from './data/music.js';
+import { MISSIONS } from './data/missions.js';
 import { buildPreloadManifest, ROOM_TRANSITION } from './data/audio.js';
 import { SaveManager } from './systems/SaveManager.js';
 import { MissionManager } from './systems/MissionManager.js';
@@ -116,7 +117,8 @@ class Game {
     const view = getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');
     // Preload every supplied audio file (menu tracks, room tracks, rally tracks, SFX) once at boot.
     // The opening splash covers this; the title track starts as the splash text begins to fade.
-    this.audio.preload(buildPreloadManifest(MUSIC_TRACKS));
+    // The story cutscene tracks are only fetched when the story has not been seen yet.
+    this.audio.preload(buildPreloadManifest(MUSIC_TRACKS, { cutscene: !save.story?.introDone }));
     this.ui.splashing = true;
     this.view.showShowroom(view, 'menu');
     this.ui.showBoot();
@@ -166,7 +168,7 @@ class Game {
     }
 
     const race = this.race;
-    if (race && (race.state === 'countdown' || race.state === 'running') && !race.paused) {
+    if (race && (race.state === 'cinematic' || race.state === 'countdown' || race.state === 'running') && !race.paused) {
       race.update(dt);
     }
 
@@ -265,10 +267,10 @@ class Game {
    *   0.52 s fade into the room while its music starts
    * Same-room navigation (tabs, categories, track choice) calls apply() directly.
    */
-  changeRoom(room, apply) {
+  changeRoom(room, apply, { force = false } = {}) {
     if (this.starting || this._transitioning) return false;
     const from = this.ui.screen;
-    if (from === room || from === 'boot') { apply(); return true; }
+    if (!force && (from === room || from === 'boot')) { apply(); return true; }
     this._transitioning = true;
     this.ui.transitioning = true;
     this.input.setPhase('menu');
@@ -302,10 +304,13 @@ class Game {
         info.timings.roomReadyAt = Math.round(performance.now() - info.startedAt);
         const remain = ROOM_TRANSITION.spinnerMinMs - (performance.now() - spinStart);
         if (remain > 0) await this._wait(remain);
-        if (targetRoom === 'main') this.audio.enterMainMenuMusic({ firstEntry: false });
-        else this.audio.playRoomMusic(targetRoom);
-        // Room reveal stinger: MAJOREnter when a major room opens, majorBack when the main menu returns.
-        this.audio.sfx(targetRoom === 'main' ? 'majorBack' : 'majorEnter');
+        // The story cutscene opens silent (its own music starts with the first line).
+        if (targetRoom !== 'cutscene') {
+          if (targetRoom === 'main') this.audio.enterMainMenuMusic({ firstEntry: false });
+          else this.audio.playRoomMusic(targetRoom);
+          // Room reveal stinger: MAJOREnter when a major room opens, majorBack when the main menu returns.
+          this.audio.sfx(targetRoom === 'main' ? 'majorBack' : 'majorEnter');
+        }
         info.phases.push('fadeIn');
         await this.ui.roomFadeIn(ROOM_TRANSITION.fadeInMs);
         info.timings.totalMs = Math.round(performance.now() - info.startedAt);
@@ -323,6 +328,7 @@ class Game {
   _stopRace() {
     if (this.race && this.race.state !== 'idle') this.race.abort();
     this.ui.hudRoot.innerHTML = '';
+    this.ui.root.classList.remove('hud-wait');
     this.ui.hideModals();
   }
 
@@ -330,12 +336,79 @@ class Game {
     if (this.starting || this._transitioning || this.ui.splashing) return;
     this.audio.unlock();
     this.input.setPhase('menu');
+    // Fresh save, first playthrough: the Play / Enter press opens the story cutscene through the
+    // normal loading transition instead of the main menu. It plays once and leads into the first event.
+    if (!this.saveManager.data.story?.introDone) { this.startIntroCutscene(); return; }
     const firstEntry = !this._mainVisited;
     this._mainVisited = true;
     this._applyMain();
     // First visit: titleintro's current pass finishes, then introtransition, then titlemain
     // loops. Later visits: titlemain starts immediately.
     this.audio.enterMainMenuMusic({ firstEntry });
+  }
+
+  /**
+   * Fresh-save opening: title -> loading transition -> story cutscene (main menu is skipped).
+   * The cutscene ends in the first event (see startFirstMissionCutscene).
+   */
+  startIntroCutscene() {
+    if (this.starting || this._transitioning) return;
+    this._mainVisited = true; // the first-entry title sequence belongs to the main menu; do not replay it later
+    this.cancelMissionTypePreview();
+    this.changeRoom('cutscene', () => {
+      this._stopRace();
+      this.input.setPhase('menu');
+      this.ui.showCutscene();
+      this.syncShowroom(this._selectedVehicleView(), 'cutscene');
+    }, { force: true });
+  }
+
+  /** First event of the story: First Light (Metropolis, Street class), with an eligible owned car. */
+  _firstMission() {
+    const mission = this.missionManager.getMission('ta_metropolis_first_light')
+      || MISSIONS.find((m) => m.unlock && Object.keys(m.unlock).length === 0);
+    if (!mission) return null;
+    const trackDef = TRACK_BY_ID[mission.track];
+    if (!trackDef) return null;
+    let vehicleView = this._selectedVehicleView();
+    if (!vehicleView || !this.missionManager.checkEligibility(mission, vehicleView).eligible) {
+      const eligible = VEHICLES.map((v) => getVehicleView(this.saveManager.data, v.id))
+        .find((v) => v && v.owned && this.missionManager.checkEligibility(mission, v).eligible);
+      if (eligible) {
+        vehicleView = eligible;
+        this.saveManager.data.selectedVehicle = eligible.id;
+      }
+    }
+    if (!vehicleView) return null;
+    return { mission, trackDef, vehicleView };
+  }
+
+  /**
+   * Last line of the story narration: cut the buildup immediately, then cut to the track and
+   * start the first event with the beat-locked intro (B-roll, countdown, GO, loop music).
+   */
+  startFirstMissionCutscene() {
+    if (this.starting) return;
+    const first = this._firstMission();
+    if (!first) {
+      this.ui.toast('The first event could not be found.', 'error');
+      this.goMainAfterStory();
+      return;
+    }
+    const save = this.saveManager.data;
+    save.story = { introDone: true }; // the cutscene plays once
+    this.saveManager.flush();
+    this.audio.stopCutsceneBuildup(); // CutsceneIntroSTART replaces it as the camera cuts to the track
+    this.ui.raceParent = { type: 'missions', category: first.mission.category, missionId: first.mission.id, trackId: null };
+    this._beginRace({
+      type: 'mission', mission: first.mission, trackDef: first.trackDef, vehicleView: first.vehicleView,
+      missionId: first.mission.id, cutsceneIntro: true, firstMissionLoop: true
+    });
+  }
+
+  goMainAfterStory() {
+    this._mainVisited = true;
+    this._applyMain();
   }
 
   /**
@@ -653,6 +726,12 @@ class Game {
       this.lastRaceConfig = config;
 
       const race = this.race;
+      const isCine = !!config.cutsceneIntro && race.state === 'cinematic';
+      if (isCine) {
+        // Start the beat-locked intro cue as the track is revealed; the cutscene clock follows it.
+        const cue = this.audio.startCutsceneIntro();
+        race.beginCutsceneIntro(cue);
+      }
       const bs = race.beatSync;
       const ref = race.reference || {};
       const eyebrow = isMusic
@@ -676,7 +755,9 @@ class Game {
         trackAccent: trackDef.accent,
         beatsPerMeasure: bs?.beatsPerMeasure || fallbackBeats,
         totalMeasures: bs?.totalMeasures || 0,
-        rallyDuration: bs?.duration || 0
+        rallyDuration: bs?.duration || 0,
+        // Story intro race: keep the HUD hidden until the camera starts easing back to the car.
+        hudWait: isCine
       });
       this.input.setPhase('race');
 
@@ -706,8 +787,10 @@ class Game {
 
   retryLast() {
     if (this.starting) return;
-    const config = this.lastRaceConfig || this.race.config;
-    if (!config) { this.ui.toast('No previous run to retry.', 'error'); return; }
+    const source = this.lastRaceConfig || this.race.config;
+    if (!source) { this.ui.toast('No previous run to retry.', 'error'); return; }
+    // The story cutscene plays once: a retry goes straight to the countdown (loop music still on).
+    const { cutsceneIntro, ...config } = source;
     this._beginRace(config);
   }
 
@@ -757,11 +840,12 @@ class Game {
 
   restartFromPause() {
     if (this.starting) return;
-    const config = this.lastRaceConfig || this.race.config;
+    const source = this.lastRaceConfig || this.race.config;
     this.ui.hidePause();
     this.ui.hudRoot.innerHTML = '';
     this.input.setPhase('menu');
-    if (!config) { this._stopRace(); this.showMain(); return; }
+    if (!source) { this._stopRace(); this.showMain(); return; }
+    const { cutsceneIntro, ...config } = source;
     this._beginRace(config);
   }
 
