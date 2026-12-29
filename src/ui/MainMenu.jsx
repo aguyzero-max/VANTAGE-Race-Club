@@ -362,8 +362,8 @@ function RaceSelect({ raceSelect, typeFocusListen }) {
               key={current.id}
               className="track-hud glass"
               style={{ '--accent': current.accent }}
-              initial={reduced ? { opacity: 1 } : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
+              initial={reduced ? { opacity: 1 } : { opacity: 0 }}
+              animate={{ opacity: 1 }}
               transition={reduced ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
             >
               <TrackMini mini={current.preview.mini} />
