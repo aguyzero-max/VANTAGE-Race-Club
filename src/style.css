@@ -881,8 +881,10 @@ html.touch-ui .touch-switch.on i { left: 31px; background: #fff; }
   .rs-type-desc { display: none; }
   .rs-info { overflow: visible; }
   .rs-info-body { overflow: visible; }
+  .mission-screen .head-side { width: 100%; justify-content: space-between; align-items: center; }
   .mission-screen .briefing { overflow: visible; }
-  .mission-screen .brief-actions { bottom: 48px; }
+  .mission-screen .brief-actions { bottom: 48px; flex-wrap: wrap; }
+  .mission-screen .brief-actions .btn { flex: 1 1 140px; }
   /* Records, Settings and Credits keep their header and tabs fixed on small screens;
      only the glass panel scrolls, so rows never slide under the top bar or help bar. */
   .records-screen.active, .settings-screen.active, .credits-screen.active { display: flex; flex-direction: column; overflow: hidden; }
@@ -963,10 +965,15 @@ html.touch-ui .touch-switch.on i { left: 31px; background: #fff; }
   .speed-main { right: 14px; width: 150px; }
   .hud-left { width: 142px; }
   .hud-toasts { left: 146px; width: 140px; }
-  .rs-types { gap: 7px; }
-  .rs-type-name { font-size: 19px; }
+  .rs-types { gap: 7px; grid-auto-rows: 88px; }
+  .rs-type-name { font-size: 18px; }
   .rs-type-track small, .rs-type-arrow, .rs-state { display: none; }
   .rs-type .track-mini { width: 44px; height: 24px; }
+  /* Phones: drop the header stat boxes so the tiles and the briefing start higher. */
+  .rs-head-side .head-stats, .mission-screen .head-side .head-stats { display: none; }
+  .rs-head-side, .mission-screen .head-side { justify-content: flex-end; }
+  .mission-screen .brief-actions .btn { font-size: 20px; padding: 8px 12px; }
+  .mission-screen .brief-actions .btn.brief-garage { font-size: 13px; padding: 6px 10px; }
 }
 @media (max-height: 760px) and (min-width: 861px) {
   .screen { padding-top: 72px; padding-bottom: 54px; }
