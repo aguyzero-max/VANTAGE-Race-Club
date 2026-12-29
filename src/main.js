@@ -36,6 +36,49 @@ function fadeAlpha(p) {
   return x * x * (3 - 2 * x);
 }
 
+// Mobile browsers: keep tap and pinch gestures from zooming the game view. iOS Safari ignores the
+// viewport's user-scalable=no, so also cancel WebKit's gesture events, the second touch end of a
+// quick double tap, two-finger moves outside the driving pads, and snap back to scale 1 if the
+// page still ends up zoomed (older browsers, rotation).
+const VIEWPORT_META = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+function installZoomGuard() {
+  const stop = (e) => { if (e.cancelable) e.preventDefault(); };
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(type, stop, { passive: false });
+  }
+  document.addEventListener('dblclick', stop, { passive: false });
+  // The on-screen driving pads use pointer events and allow two thumbs at once, so leave them
+  // alone (their own touch-action: none already blocks zoom).
+  const isGameControl = (target) => !!(target && target.closest && target.closest('#touch-controls, [data-touch]'));
+  let lastTouchEnd = 0;
+  document.addEventListener('touchend', (e) => {
+    const now = performance.now();
+    const secondTap = now - lastTouchEnd <= 320;
+    lastTouchEnd = now;
+    if (secondTap && e.cancelable && !isGameControl(e.target)) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('touchmove', (e) => {
+    if (e.touches.length > 1 && e.cancelable && !isGameControl(e.target)) e.preventDefault();
+  }, { passive: false });
+  let resetting = false;
+  const resetZoom = () => {
+    const vv = window.visualViewport;
+    if (!vv || vv.scale <= 1.01 || resetting) return;
+    const meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    resetting = true;
+    meta.setAttribute('content', `${VIEWPORT_META}, minimum-scale=1.0`);
+    void document.documentElement.offsetWidth;
+    setTimeout(() => {
+      meta.setAttribute('content', VIEWPORT_META);
+      resetting = false;
+    }, 80);
+  };
+  window.addEventListener('touchend', () => setTimeout(resetZoom, 60), { passive: true });
+  window.visualViewport?.addEventListener('resize', resetZoom);
+  window.addEventListener('orientationchange', () => setTimeout(resetZoom, 300));
+}
+
 /**
  * Game orchestrator. Owns the live systems, connects UI actions to races and keeps
  * the 3D world, audio, save profile and controller state in step.
@@ -105,6 +148,7 @@ class Game {
   }
 
   boot() {
+    installZoomGuard();
     // Touch UI (on-screen race controls + tap wording) only when the device tag (user agent)
     // says it is a touch screen device. ?touch=1 forces it on in a desktop browser for testing;
     // ?touch=0 forces it off on a phone.

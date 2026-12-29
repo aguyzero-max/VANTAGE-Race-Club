@@ -18,8 +18,10 @@
   --ease: cubic-bezier(.16, .84, .28, 1);
 }
 
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #030509; }
+/* Base touch rule: no double-tap zoom anywhere. Later rules give scrolling panels pan-x / pan-y,
+   the 3D canvas and the driving pads none. */
+* { box-sizing: border-box; touch-action: manipulation; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #030509; touch-action: manipulation; overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { color: var(--text); font-family: var(--body); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 button:focus { outline: none; }
@@ -1104,12 +1106,14 @@ html.touch-ui .touch-switch.on i { left: 31px; background: #fff; }
 
 /* ---------- quick touch controls (mobile pass) ---------- */
 html.touch-ui { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-html.touch-ui #ui button { touch-action: manipulation; }
-html.touch-ui #ui .screen, html.touch-ui #ui .category-tabs, html.touch-ui #ui .mission-list, html.touch-ui #ui .garage-list,
-html.touch-ui #ui .briefing, html.touch-ui #ui .garage-panel, html.touch-ui #ui .page-panel, html.touch-ui #ui .data-table { touch-action: pan-y; }
-html.touch-ui #ui .category-tabs { touch-action: pan-x; }
+/* Touch-action for the UI applies on every device: buttons never double-tap zoom; scrolling
+   panels allow only their own axis (so no pinch zoom); the driving pads keep touch-action: none. */
+#ui button { touch-action: manipulation; }
+#ui .screen, #ui .mission-list, #ui .garage-list, #ui .scroll-area,
+#ui .briefing, #ui .garage-panel, #ui .page-panel, #ui .data-table { touch-action: pan-y; }
+#ui .category-tabs { touch-action: pan-x; }
+#ui .modal-layer, #ui .modal { touch-action: pan-y; }
 html.touch-ui #ui .screen { pointer-events: auto; }
-html.touch-ui #ui .modal-layer, html.touch-ui #ui .modal { touch-action: pan-y; }
 /* Touch: keep the result buttons on screen; the rest of the result sheet scrolls behind them. */
 html.touch-ui .result-actions { position: sticky; bottom: 0; z-index: 2; margin-top: 4px; padding: 10px 0 6px; background: rgba(6, 11, 18, 0.94); }
 .touch-controls {

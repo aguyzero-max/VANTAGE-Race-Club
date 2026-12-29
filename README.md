@@ -41,6 +41,13 @@ agent) names a touch device (Android, iPhone, iPad, iPod, Mobile, Tablet and sim
 desktop or laptop browser keeps the keyboard and controller hints. Add `?touch=1` to the URL
 to force the touch UI on a desktop for testing, or `?touch=0` to hide it on a phone.
 
+Taps never zoom the game on phones. Double-tap and pinch zoom are turned off in four layers:
+the viewport meta (`maximum-scale=1, user-scalable=no`), a base `touch-action: manipulation` rule
+with `pan-y` / `pan-x` on scrolling panels and `none` on the 3D canvas, setting sliders and the
+driving pads, cancelled WebKit `gesture*` pinch events plus a cancelled quick second tap, and a
+cancelled two-finger move outside the driving pads. If the page still ends up zoomed (older
+browsers, rotation), it snaps back to normal scale when the fingers lift.
+
 In a race, steering is at the bottom left and the pedals are at the bottom right:
 
 - **Steering slider (default):** a horizontal track with the knob in the middle. Touch the
@@ -381,6 +388,17 @@ Anti-aliasing switch toggled ON / OFF; keyboard / controller navigation still ad
 focused row. Controls replaced the keyboard rows with a Touch Steering choice and one
 KEYBOARD ONLY note. With `?touch=0` the desktop rows stayed unchanged (buttons, ‹ › hints,
 keyboard remap rows). Not checked on a real phone or in portrait-only browsers.
+
+Phone zoom blocking was checked on the dev build in the preview browser with a phone user
+agent and touch emulation at 390×844: the viewport meta has `maximum-scale=1` and
+`user-scalable=no`; the computed `touch-action` is `manipulation` on the page and buttons,
+`pan-y` on screens and panels, and `none` on the 3D canvas and the driving pads. A quick second
+`touchend` is cancelled (the first is not), `gesturestart` is cancelled, a two-finger
+`touchmove` outside the driving pads is cancelled, and taps on the driving pads are left
+alone. A normal touch tap on Play still opened the race select, and the viewport stayed at
+scale 1. Not checked: a real iPhone or Android phone, where the double-tap zoom happened —
+the desktop emulator did not zoom even before this change, so the fix still needs one
+double-tap test on the phone that showed the problem.
 
 Engine loops were checked by measurement, not by ear. Each loop was cut from a steady
 section of its source recording (stable loudness and spectral centroid), normalised to the
