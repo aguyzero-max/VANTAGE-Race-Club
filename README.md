@@ -1,7 +1,8 @@
 # VANTAGE: Race Club
 
 A controller-first 3D arcade racing game for the browser. Built with Vite, Three.js and the
-Web Audio API; it runs without a backend.
+Web Audio API, with React and Motion (`motion/react`) driving the title and main-menu
+screens; it runs without a backend.
 
 **Play online:** https://aguyzero-max.github.io/VANTAGE-Race-Club/
 
@@ -100,6 +101,18 @@ portrait works too.
   HDR bloom, PMREM reflections, dynamic shadows and procedural track worlds. The main menu
   cuts between b-roll shots of the car and, about every 45 seconds, fades the showroom
   background to black and comes back with the next car the player owns.
+- **Main menu motion**: the title screen and main menu are rendered with React and animated
+  with Motion (`motion/react`, in `src/ui/MainMenu.jsx`). Hero text, the seven menu rows and
+  the current-machine card fade and rise in with staggered springs; every row uses spring
+  hover / press / focus (about 1.6% scale-up, 1.8% scale-down on press, 14 px focus slide on
+  the Play row) and the dark glass rows fade a blue wash, accent rail and arrow in. Play is
+  the bright blue primary action (`#116ee0 → #52a2ff → #52c9ff`, the same palette as the
+  other primary buttons) with a car-paint finish: 9 tiny specular flakes along the bottom edge
+  that twinkle slowly, plus one soft shine that passes across the surface every few seconds.
+  Motion values (not React state) drive the glow, flake brightness and shine, so pointer
+  movement does not re-render the tree. `prefers-reduced-motion` switches to fade-only,
+  static variants. A short guard ignores the synthetic hover that can land on the row under
+  a resting cursor when the menu opens, so Play keeps focus until the pointer really moves.
 
 ### Fraud Layer alternate track (exclusive to The Shattering Circle)
 
@@ -309,6 +322,24 @@ the countdown, crossfaded low → high as RPM passed the middle of the range, dr
 the low loop after a gear shift, and released the loops on quitting the race. Nobody has
 listened to the loops here: check by ear that the engine character suits each car and that
 the idle level is comfortable.
+
+Main menu motion was checked on the live build in the preview browser (Chromium, 1440×900):
+the entrance started hidden (opacity 0, rows 22 px low) and settled with the hero text, all
+seven rows and the current-machine card at rest; Play rendered the bright blue gradient at
+the full 430 px row width with 9 flakes and the shine layer under the label. Focusing or
+hovering Play slid it 14 px and scaled it to 1.022, raised the paint glow (0 → 0.5) and flake
+brightness (0.55 → 1); pressing scaled it to 0.982 with a higher glow that settled back on
+release; hovering Garage tweened its tint layer to full, its arrow 5 px right and its
+numbers to cyan while Play returned to idle. Arrow keys moved focus Play → Garage → Play,
+Enter on Play opened the Missions room through the normal room transition (menu unmounted)
+and Escape returned to a freshly mounted menu with Play focused. After clicking PRESS ENTER
+with the pointer resting where the Records row appears, Play stayed focused. With
+`prefers-reduced-motion: reduce` the rows and title were fade-only, the shine sat still at
+the edge, the flakes stopped twinkling and hover did not scale. At 376×616 with the touch
+UI on, the seven rows were 329×44 and fully on screen. No React or Motion console errors.
+The preview browser renders at only a few frames per second, so the spring feel and
+smoothness at 60 fps were not judged by eye; check them on real hardware. Firefox, Safari
+and real phones were not tried.
 
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the
