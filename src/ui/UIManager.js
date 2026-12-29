@@ -162,12 +162,25 @@ export class UIManager {
     this.focus = new FocusManager(this);
     this.hudEl = null;
 
+    // Pointer position tracker. When the main menu opens, a synthetic pointerover can fire for
+    // the row that now sits under a resting cursor (for example right after clicking PRESS
+    // ENTER); _hoverGate holds that position so only real pointer movement moves focus.
+    this._lastPointer = { x: null, y: null };
+    this._hoverGate = null;
+    this.root.addEventListener('pointermove', (e) => { this._lastPointer.x = e.clientX; this._lastPointer.y = e.clientY; }, { passive: true, capture: true });
+    this.root.addEventListener('pointerdown', (e) => { this._lastPointer.x = e.clientX; this._lastPointer.y = e.clientY; this._hoverGate = null; }, { passive: true, capture: true });
     this.root.addEventListener('click', (e) => this._onClick(e));
     this.root.addEventListener('input', (e) => this._onSettingInput(e));
     this.root.addEventListener('pointerover', (e) => {
       if (this.loading || this.transitioning || this.splashing || this.remapping) return;
       const el = e.target.closest?.('[data-focus]');
-      if (el && el.getClientRects().length) this.focus.focus(el, { sound: false, scroll: false });
+      if (!el || !el.getClientRects().length) return;
+      if (this._hoverGate) {
+        const moved = Math.abs(e.clientX - this._hoverGate.x) > 0.5 || Math.abs(e.clientY - this._hoverGate.y) > 0.5;
+        if (!moved) return;
+        this._hoverGate = null;
+      }
+      this.focus.focus(el, { sound: false, scroll: false });
     });
     document.addEventListener('fullscreenchange', () => {
       const g = this.game.save.data.settings.graphics;
@@ -796,6 +809,9 @@ export class UIManager {
     this.hideModals();
     this.garageReturn = null;
     this.garagePreviewId = null;
+    // Keep Play focused on entry: ignore a synthetic hover under the resting cursor.
+    const lp = this._lastPointer;
+    this._hoverGate = lp && lp.x != null ? { x: lp.x, y: lp.y } : null;
     const save = this.save;
     const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
     this.game.syncShowroom(view, 'menu');
