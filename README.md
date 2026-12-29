@@ -113,6 +113,17 @@ portrait works too.
   movement does not re-render the tree. `prefers-reduced-motion` switches to fade-only,
   static variants. A short guard ignores the synthetic hover that can land on the row under
   a resting cursor when the menu opens, so Play keeps focus until the pointer really moves.
+- **Race select (inside the main menu)**: PLAY and MUSIC RALLY open the race select without a
+  room transition. All eight mission types are big buttons (2 × 4) with a mini track map, lap
+  count and length; the live 3D race preview stays in the middle and the right panel lists the
+  events of the highlighted type. Keyboard, controller or hover focus updates the 3D preview
+  (after a 180 ms settle so sweeping across tiles does not rebuild a track for every step) and
+  the panel. Choosing a type loads its event section through the normal room transition (fade,
+  black, spinner). The event section keeps compact event cards, the live preview in the middle
+  and the full briefing on the right with START and CHANGE VEHICLE pinned to the bottom of the
+  panel, so START stays on screen without scrolling. Back in the event section returns to the
+  race select with that type highlighted; Back in the race select returns to the root menu with
+  no transition. The Fraud Layer event keeps its EXCLUSIVE / FRAUD LAYER ONLY chip.
 
 ### Fraud Layer alternate track (exclusive to The Shattering Circle)
 
@@ -340,6 +351,29 @@ UI on, the seven rows were 329×44 and fully on screen. No React or Motion conso
 The preview browser renders at only a few frames per second, so the spring feel and
 smoothness at 60 fps were not judged by eye; check them on real hardware. Firefox, Safari
 and real phones were not tried.
+
+Race select was checked on the live build in the preview browser (Chromium, 1440×900). Enter
+on Play, or the Music Rally menu entry, opened the race select with `transitioning` false, no
+room-transition element and the screen still `main`; a mouse click on Play did the same. The
+eight tiles were 236×161 (2 columns, y 168–838) with no page scroll, the preview column was
+454 px wide with its track HUD (417 px) inside it, and the info panel had no overflow; only
+the long Fraud Layer event name ellipsised in the info list. Arrow keys moved focus Time
+Attack → Drift → Precision → Music Rally, and each step updated the info panel, the help text
+and the 3D preview key (metropolis → industrial → future → metropolis). Enter or a mouse
+click on a tile started the room transition (fadeOut, black, spinner, roomReady, fadeIn, done)
+and opened that category's events. In the event section every category fitted without page
+scroll: cards 90 px high, 5 cards in Class Series, START pinned at y 782–833 inside the view.
+Music Rally scrolled by 23 px in the briefing (44 px with the two-line Fraud Layer title) with
+START still pinned; the Fraud Layer briefing showed its FRAUD LAYER ONLY chip. Back in the
+event section ran the transition back to the race select with the category highlighted and
+the preview kept; Back in the race select returned to the root menu immediately with the
+showroom restored. At 376×616 with `?touch=1`, the race select showed all eight tiles
+(161×88, rows y 187–560) above the help bar with no horizontal overflow, the info panel below
+the fold, and on the event section the pinned START bar (50 px) was visible at page top and
+while scrolling. The console held only the known AudioContext and WebGL ReadPixels warnings
+and the 404 for the missing `tabloidjargonpress` audio. Not checked: gamepads, real phones,
+Firefox and Safari, reduced motion on the new race select, the 1101–1320 px breakpoint by eye,
+and spring smoothness at 60 fps.
 
 Not verified here: real controller hardware, audible playback on a phone or Safari, and the
 timing/feel of the rolling animations and scroll ticks in a non-throttled browser (the
