@@ -919,6 +919,7 @@ export class UIManager {
           trackName: track.name,
           subtitle: track.subtitle,
           atmosphere: track.atmosphere,
+          laps: track.laps,
           lengthM: Math.round(mini.length),
           mini: { d: mini.d, start: mini.start }
         }

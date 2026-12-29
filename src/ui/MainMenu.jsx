@@ -288,7 +288,7 @@ const TypeTile = memo(function TypeTile({ cat, focused, reduced }) {
       <span className="rs-type-desc">{cat.description}</span>
       <span className="rs-type-foot">
         <TrackMini mini={cat.preview.mini} />
-        <span className="rs-type-track"><b>{cat.preview.trackName}</b><small>{cat.preview.subtitle}</small></span>
+        <span className="rs-type-track"><b>{cat.preview.trackName}</b><small>{cat.preview.laps} LAP{cat.preview.laps === 1 ? '' : 'S'} • {cat.preview.lengthM} m</small></span>
         <motion.span
           className="rs-type-arrow"
           aria-hidden="true"
