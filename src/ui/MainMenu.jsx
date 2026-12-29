@@ -208,7 +208,7 @@ function FeatureCard({ view, reduced }) {
  * Main menu screen. `view` holds the pre-formatted current-machine data, `focusListen`
  * registers the callback that FocusManager triggers through updateHelp().
  */
-export function MainMenu({ view, focusListen }) {
+function RootMenu({ view, focusListen }) {
   const reduced = !!useReducedMotion();
   const [focusKey, setFocusKey] = useState('main:play');
   useLayoutEffect(() => focusListen((key) => setFocusKey((prev) => (prev === key ? prev : key))), [focusListen]);
@@ -238,6 +238,199 @@ export function MainMenu({ view, focusListen }) {
       </section>
     </MotionConfig>
   );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Race select: part of the main menu (no room transition). Every mission type is a massive
+// button with a mini track preview; the live 3D race preview stays in the middle; the right
+// panel lists the events inside the highlighted type. Choosing a type opens the event section.
+// ---------------------------------------------------------------------------------------------
+function TrackMini({ mini, className = '' }) {
+  if (!mini) return null;
+  return (
+    <svg className={`track-mini ${className}`} viewBox="0 0 120 64" aria-hidden="true">
+      <path d={mini.d} />
+      <circle cx={mini.start[0].toFixed(1)} cy={mini.start[1].toFixed(1)} r="2.4" />
+    </svg>
+  );
+}
+
+const TypeTile = memo(function TypeTile({ cat, focused, reduced }) {
+  const allLocked = cat.locked === cat.count;
+  const status = allLocked ? 'LOCKED' : `${cat.ready} READY`;
+  return (
+    <motion.button
+      type="button"
+      className="rs-type"
+      style={{ '--accent': cat.accent }}
+      data-focus=""
+      data-focus-key={`mtype:${cat.id}`}
+      data-action="mission-type"
+      data-cat={cat.id}
+      data-help={`${cat.label} — ${cat.count} event${cat.count === 1 ? '' : 's'}. ${cat.description} ${cat.ready} of ${cat.count} ready for your car. Press A or click to open its events.`}
+      variants={reduced ? FADE_ONLY : RISE_ITEM}
+      whileHover={reduced ? undefined : { scale: 1.012, transition: SPRING_ITEM }}
+      whileTap={reduced ? undefined : { scale: 0.986, transition: SPRING_TAP }}
+    >
+      <motion.span
+        className="rs-tint"
+        aria-hidden="true"
+        initial={false}
+        animate={{ opacity: focused ? 1 : 0 }}
+        transition={{ duration: reduced ? 0 : 0.2, ease: 'easeOut' }}
+      />
+      <span className="rs-type-top">
+        <span className={`cat-badge cat-${cat.id}`}>{cat.short}</span>
+        <span className="rs-count">{cat.count} EVENT{cat.count === 1 ? '' : 'S'}</span>
+        <span className="rs-state">{status}</span>
+      </span>
+      <span className="rs-type-name">{cat.label}</span>
+      <span className="rs-type-desc">{cat.description}</span>
+      <span className="rs-type-foot">
+        <TrackMini mini={cat.preview.mini} />
+        <span className="rs-type-track"><b>{cat.preview.trackName}</b><small>{cat.preview.subtitle}</small></span>
+        <motion.span
+          className="rs-type-arrow"
+          aria-hidden="true"
+          initial={false}
+          animate={reduced ? { x: 0 } : { x: focused ? 4 : 0, transition: SPRING_ITEM }}
+        >
+          →
+        </motion.span>
+      </span>
+    </motion.button>
+  );
+});
+
+function RaceSelect({ raceSelect, typeFocusListen }) {
+  const reduced = !!useReducedMotion();
+  const { categories, highlighted: initial, vehicleName, eventsDone, eventsTotal, medals, touch } = raceSelect;
+  const [highlighted, setHighlighted] = useState(initial);
+  useLayoutEffect(() => typeFocusListen((cat) => setHighlighted((prev) => (prev === cat ? prev : cat))), [typeFocusListen]);
+  const current = categories.find((c) => c.id === highlighted) || categories[0];
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <section className="screen main-screen race-select-screen react-screen active">
+        <motion.div
+          className="screen-head compact rs-head"
+          initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={reduced ? { duration: 0.2, ease: 'easeOut' } : { type: 'spring', stiffness: 220, damping: 25, mass: 0.8 }}
+        >
+          <div><span className="eyebrow">VANTAGE RACE CLUB  //  RACE SELECT</span><h2>CHOOSE YOUR RACE</h2></div>
+          <div className="rs-head-side">
+            <div className="head-stats">
+              <div><small>EVENTS DONE</small><b>{eventsDone} <span>/ {eventsTotal}</span></b></div>
+              <div><small>GOLD</small><b>{medals.gold}</b></div>
+              <div><small>SILVER</small><b>{medals.silver}</b></div>
+              <div><small>BRONZE</small><b>{medals.bronze}</b></div>
+            </div>
+            <button
+              type="button"
+              className="tab-chip back-chip rs-back"
+              data-focus=""
+              data-focus-key="mtype:back"
+              data-action="go-main"
+              data-help="Return to the main menu."
+            >
+              ← MAIN MENU
+            </button>
+          </div>
+        </motion.div>
+        <div className="rs-layout">
+          <motion.div
+            className="rs-types"
+            role="group"
+            aria-label="Mission types"
+            variants={reduced ? STAGGER_NONE : STAGGER_LIST}
+            initial="hidden"
+            animate="show"
+          >
+            {categories.map((c) => (
+              <TypeTile key={c.id} cat={c} focused={highlighted === c.id} reduced={reduced} />
+            ))}
+          </motion.div>
+          <motion.div
+            className="preview-window rs-preview"
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={reduced ? { duration: 0.2, ease: 'easeOut' } : { type: 'spring', stiffness: 200, damping: 26, mass: 0.85, delay: 0.18 }}
+          >
+            <div className="preview-tag"><span className="live-dot" />LIVE 3D RACE PREVIEW</div>
+            <motion.div
+              key={current.id}
+              className="track-hud glass"
+              style={{ '--accent': current.accent }}
+              initial={reduced ? { opacity: 1 } : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={reduced ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
+            >
+              <TrackMini mini={current.preview.mini} />
+              <div>
+                <span className="eyebrow">{current.preview.subtitle}</span>
+                <b>{current.preview.trackName}</b>
+                <small>{current.preview.lengthM} m • {current.preview.atmosphere}</small>
+              </div>
+            </motion.div>
+          </motion.div>
+          <motion.aside
+            className="rs-info glass"
+            style={{ '--accent': current.accent }}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={reduced ? { duration: 0.2, ease: 'easeOut' } : { type: 'spring', stiffness: 190, damping: 26, mass: 0.9, delay: 0.22 }}
+          >
+            <motion.div
+              key={current.id}
+              className="rs-info-body"
+              initial={reduced ? { opacity: 1 } : { opacity: 0.3, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={reduced ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
+            >
+              <div className="rs-info-head"><span className="eyebrow">MISSION TYPE</span><span className={`cat-badge cat-${current.id}`}>{current.short}</span></div>
+              <h3 className="rs-info-name">{current.label}</h3>
+              <p className="rs-info-desc">{current.description}</p>
+              <div className="rs-info-facts">
+                <div><small>EVENTS</small><b>{current.count}</b></div>
+                <div><small>READY FOR {vehicleName.toUpperCase()}</small><b>{current.ready} / {current.count}</b></div>
+                <div><small>COMPLETED</small><b>{current.done} / {current.count}</b></div>
+                <div><small>TRACKS</small><b title={current.tracksLine}>{current.tracksLine}</b></div>
+              </div>
+              <div className="rs-events">
+                <div className="panel-section-title"><span>EVENTS IN THIS TYPE</span><span>SELECT THIS TYPE TO OPEN</span></div>
+                {current.events.map((ev) => (
+                  <div className="rs-event-row" key={ev.id} style={{ '--accent': ev.accent }}>
+                    <span className={`medal-dot ${ev.medalId || 'none'}`} />
+                    <span className="rs-event-name">{ev.name}</span>
+                    <span className="rs-event-track">{ev.track}</span>
+                    {ev.locked
+                      ? <span className="lock-chip">LOCKED</span>
+                      : ev.medalLabel
+                        ? <span className="done-chip">{ev.medalLabel}</span>
+                        : ev.eligible
+                          ? <span className="rs-chip ready">READY</span>
+                          : <span className="rs-chip car">WRONG CAR</span>}
+                  </div>
+                ))}
+              </div>
+              <div className="rs-info-hint">
+                {touch
+                  ? <span>TAP A TYPE TO OPEN ITS EVENTS</span>
+                  : <><kbd>A</kbd><span>OPEN EVENTS</span><span className="sep" /><kbd>B</kbd><span>BACK</span></>}
+              </div>
+            </motion.div>
+          </motion.aside>
+        </div>
+      </section>
+    </MotionConfig>
+  );
+}
+
+/** Main menu screen switcher: root menu or the in-menu race select. */
+export function MainMenu(props) {
+  if (props.raceSelect) return <RaceSelect raceSelect={props.raceSelect} typeFocusListen={props.typeFocusListen} />;
+  return <RootMenu view={props.view} focusListen={props.focusListen} />;
 }
 
 /**

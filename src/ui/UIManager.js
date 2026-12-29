@@ -122,7 +122,11 @@ export class UIManager {
     // FocusManager / revealBoot() use to talk to them.
     this._reactRoot = null;
     this._mainFocusCb = null;
+    this._mainTypeCb = null;
     this._bootRevealFn = null;
+    // In-menu race select (part of the main menu, no room transition).
+    this.missionTypePicker = false;
+    this.missionTypeFocus = null;
 
     this.root = document.getElementById('ui');
     // On-screen touch controls: one entry per finger (pointerId) holding a [data-touch] button.
@@ -281,8 +285,10 @@ export class UIManager {
     if (!text) {
       text = {
         boot: 'Press ENTER or controller A to enter the club.',
-        main: 'Choose an option. The showroom stays live behind the menu.',
-        missions: 'Pick an event card to read the briefing. LB / RB switch category.',
+        main: this.missionTypePicker
+          ? 'Pick a race type to preview it. Press A or click to open its events.'
+          : 'Choose an option. The showroom stays live behind the menu.',
+        missions: 'Pick an event to read the briefing. START stays pinned at the bottom of the briefing. LB / RB switch type.',
         garage: 'Pick a car to inspect it. LB / RB switch class. Q / E or triggers rotate the camera.',
         timeattack: 'Pick a circuit. LB / RB step through tracks.',
         records: 'LB / RB switch record tabs.',
@@ -292,12 +298,20 @@ export class UIManager {
     }
     if (this.screen === 'settings' && this._isTouchUI()) text = 'Tap − or + to change a value. Drag a slider or tap a switch.';
     ctx.textContent = text;
-    // The React main menu follows keyboard / controller focus so its paint finish can respond.
-    if (this.screen === 'main' && this._mainFocusCb) this._mainFocusCb(el?.dataset?.focusKey || null);
+    // The React main menu follows keyboard / controller focus: the root menu highlights the
+    // focused entry, the race select highlights the focused mission type and its preview.
+    const focusKey = el?.dataset?.focusKey || null;
+    if (this.screen === 'main' && this.missionTypePicker) {
+      if (focusKey && focusKey.startsWith('mtype:') && focusKey !== 'mtype:back') this._onMissionTypeFocus(focusKey.slice(6));
+    } else if (this.screen === 'main' && this._mainFocusCb) {
+      this._mainFocusCb(focusKey);
+    }
     const adjust = el?.dataset?.navAdjust === '1';
     keys.innerHTML = adjust
       ? '<kbd>◀</kbd><kbd>▶</kbd> CHANGE <span class="sep"></span> <kbd>A</kbd> INCREASE <span class="sep"></span> <kbd>B</kbd> BACK'
-      : '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> NAVIGATE <span class="sep"></span> <kbd>A</kbd> SELECT <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> TABS';
+      : (this.screen === 'main' && this.missionTypePicker)
+        ? '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> CHOOSE <span class="sep"></span> <kbd>A</kbd> OPEN EVENTS <span class="sep"></span> <kbd>B</kbd> BACK'
+        : '<kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> NAVIGATE <span class="sep"></span> <kbd>A</kbd> SELECT <span class="sep"></span> <kbd>B</kbd> BACK <span class="sep"></span> <kbd>LB</kbd><kbd>RB</kbd> TABS';
   }
 
   toast(message, kind = 'info', duration = 3000) {
@@ -405,9 +419,15 @@ export class UIManager {
     if (this.modalRoot.querySelector('.compare-layer.open')) { this.closeCompare(); return; }
     if (this.modalRoot.querySelector('.pause-layer.open')) { this.game.resumeFromPause(); return; }
     if (this.modalRoot.querySelector('.result-layer.open')) { this.game.returnToRaceParent('result'); return; }
-    if (this.screen === 'main' || this.screen === 'boot') return;
+    if (this.screen === 'main') {
+      // Back on the race select closes it (no transition); Back on the root menu does nothing.
+      if (this.missionTypePicker) { this.game.audio.sfx('back'); this.game.showMain(); }
+      return;
+    }
     if (this.screen === 'garage' && this.garageReturn) { this.game.returnFromGarage(); return; }
     this.game.audio.sfx('back');
+    // Back from the event section returns to the race-type select in the main menu.
+    if (this.screen === 'missions') { this.game.openRaceSelect(this.missionCategory === 'all' ? null : this.missionCategory); return; }
     this.game.showMain();
   }
 
@@ -627,6 +647,15 @@ export class UIManager {
       case 'menu': game.handleMainMenu(data.menu); break;
       case 'go-main': game.showMain(); break;
       case 'boot-enter': game.enterGame(); break;
+      case 'mission-type':
+        // Choosing a race type loads the event section through the normal room transition.
+        game.audio.sfx('confirm');
+        game.openMissions(data.cat, null);
+        break;
+      case 'missions-back':
+        game.audio.sfx('back');
+        game.openRaceSelect(this.missionCategory === 'all' ? null : this.missionCategory);
+        break;
       case 'mission-category': game.openMissions(data.cat, null); break;
       case 'select-mission':
         this.selectedMissionId = data.id;
@@ -803,22 +832,13 @@ export class UIManager {
     else this.screenRoot?.querySelector('.boot-screen')?.classList.add('reveal');
   }
 
-  showMain() {
-    this.hudActive = false;
-    this.screen = 'main';
-    this.hideModals();
-    this.garageReturn = null;
-    this.garagePreviewId = null;
-    // Keep Play focused on entry: ignore a synthetic hover under the resting cursor.
-    const lp = this._lastPointer;
-    this._hoverGate = lp && lp.x != null ? { x: lp.x, y: lp.y } : null;
+  _mainViewProps() {
     const save = this.save;
     const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
-    this.game.syncShowroom(view, 'menu');
     const profileLevel = getXPInfo(save.stats.totalVxp || 0);
     const next = nextTier(view.vpi);
     const xpProgress = Math.max(0, Math.min(1, Number(view.xpInfo.progress) || 0));
-    this._mountReact(createElement(MainMenu, {
+    return {
       view: {
         name: view.name,
         className: view.classInfo.name,
@@ -831,10 +851,137 @@ export class UIManager {
         credits: formatScore(save.credits),
         nextText: next ? `${next.min - view.vpi} VPI TO TIER ${next.id}` : 'MAXIMUM PERFORMANCE TIER'
       },
-      focusListen: (cb) => { this._mainFocusCb = cb; return () => { if (this._mainFocusCb === cb) this._mainFocusCb = null; }; }
-    }));
+      focusListen: (cb) => { this._mainFocusCb = cb; return () => { if (this._mainFocusCb === cb) this._mainFocusCb = null; }; },
+      typeFocusListen: (cb) => { this._mainTypeCb = cb; return () => { if (this._mainTypeCb === cb) this._mainTypeCb = null; }; }
+    };
+  }
+
+  /** Ignore a synthetic hover under the resting cursor, so a freshly opened menu keeps its default focus. */
+  _armHoverGate() {
+    const lp = this._lastPointer;
+    this._hoverGate = lp && lp.x != null ? { x: lp.x, y: lp.y } : null;
+  }
+
+  _categoryMissions(category) {
+    return MISSIONS.filter((m) => m.category === category).map((m) => this.game.missionManager.getMissionView(m));
+  }
+
+  /** Lead event of a mission type: first unlocked event, else the first one. Its circuit is the type preview. */
+  getMissionTypePreviewMission(category) {
+    const list = this._categoryMissions(category);
+    return list.find((m) => m.unlocked) || list[0] || null;
+  }
+
+  _raceSelectProps(highlighted) {
+    const save = this.save;
+    const vehicle = getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');
+    const mm = this.game.missionManager;
+    const categories = CATEGORY_KEYS.map((cat) => {
+      const meta = CONFIG.categories[cat];
+      const list = this._categoryMissions(cat);
+      const lead = this.getMissionTypePreviewMission(cat) || list[0];
+      const track = TRACK_BY_ID[lead.track];
+      const mini = getMiniPath(track.id);
+      let ready = 0;
+      let done = 0;
+      let locked = 0;
+      const events = list.map((m) => {
+        const elig = mm.checkEligibility(m, vehicle);
+        if (elig.eligible) ready++;
+        if (!m.unlocked) locked++;
+        if (m.progress.rewardRank || m.progress.completions) done++;
+        return {
+          id: m.id,
+          name: m.name,
+          track: TRACK_BY_ID[m.track].name,
+          accent: TRACK_BY_ID[m.track].accent,
+          locked: !m.unlocked,
+          eligible: elig.eligible,
+          medalId: m.progress.rewardRank ? m.progress.bestMedal : null,
+          medalLabel: m.progress.rewardRank ? medalWord(m.progress.bestMedal) : null
+        };
+      });
+      const trackNames = [...new Set(list.map((m) => TRACK_BY_ID[m.track].name))];
+      return {
+        id: cat,
+        label: meta.label,
+        short: meta.short,
+        description: meta.description,
+        accent: track.accent,
+        count: list.length,
+        ready,
+        done,
+        locked,
+        events,
+        tracksLine: trackNames.join(' / '),
+        preview: {
+          trackId: track.id,
+          trackName: track.name,
+          subtitle: track.subtitle,
+          atmosphere: track.atmosphere,
+          lengthM: Math.round(mini.length),
+          mini: { d: mini.d, start: mini.start }
+        }
+      };
+    });
+    return {
+      categories,
+      highlighted,
+      touch: this._isTouchUI(),
+      vehicleName: vehicle.name,
+      eventsDone: save.stats.missionsCompleted || 0,
+      eventsTotal: MISSIONS.length,
+      medals: { gold: save.stats.gold || 0, silver: save.stats.silver || 0, bronze: save.stats.bronze || 0 }
+    };
+  }
+
+  showMain() {
+    this.hudActive = false;
+    this.screen = 'main';
+    this.missionTypePicker = false;
+    this.game.cancelMissionTypePreview();
+    this.hideModals();
+    this.garageReturn = null;
+    this.garagePreviewId = null;
+    // Keep Play focused on entry: ignore a synthetic hover under the resting cursor.
+    this._armHoverGate();
+    const save = this.save;
+    const view = getVehicleView(save, save.selectedVehicle) || getAllVehicleViews(save)[0];
+    this.game.syncShowroom(view, 'menu');
+    this._mountReact(createElement(MainMenu, { ...this._mainViewProps(), raceSelect: null }));
     this._renderChrome();
     this.focus.refresh('main:play');
+  }
+
+  /**
+   * Race select, shown inside the main menu with no room transition: every mission type on
+   * screen as a big button with a preview, the live 3D race preview in the middle. Choosing a
+   * type loads its event section (Missions room) through the normal transition.
+   */
+  openRaceSelect(preset = null) {
+    this.hudActive = false;
+    this.screen = 'main';
+    this.hideModals();
+    this.garageReturn = null;
+    this.garagePreviewId = null;
+    this.missionTypePicker = true;
+    const cat = (preset && CATEGORY_KEYS.includes(preset))
+      ? preset
+      : (this.missionTypeFocus && CATEGORY_KEYS.includes(this.missionTypeFocus)) ? this.missionTypeFocus : CATEGORY_KEYS[0];
+    this.missionTypeFocus = cat;
+    this._armHoverGate();
+    this._mountReact(createElement(MainMenu, { ...this._mainViewProps(), raceSelect: this._raceSelectProps(cat) }));
+    this._renderChrome();
+    this.game.syncMissionTypePreview(cat, true);
+    this.focus.refresh(`mtype:${cat}`);
+  }
+
+  /** Keyboard / controller / hover focus moved to another race type: update the info panel and 3D preview. */
+  _onMissionTypeFocus(cat) {
+    if (!this.missionTypePicker || this.missionTypeFocus === cat || !CATEGORY_KEYS.includes(cat)) return;
+    this.missionTypeFocus = cat;
+    if (this._mainTypeCb) this._mainTypeCb(cat);
+    this.game.syncMissionTypePreview(cat);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -876,6 +1023,7 @@ export class UIManager {
     else if (req.minimumVPI != null) vpiText = `VPI ${req.minimumVPI}+`;
     else if (req.maximumVPI != null) vpiText = `VPI ≤ ${req.maximumVPI}`;
     const classText = req.vehicleId ? VEHICLE_BY_ID[req.vehicleId]?.name : (req.classes?.length ? req.classes.map(classLabel).join(' / ') : 'Open class');
+    const sideText = !m.progress.rewardRank && best ? `BEST ${best}` : (!m.progress.rewardRank && m.audio ? (MUSIC_BY_ID[m.audio]?.bpmLabel || `${MUSIC_BY_ID[m.audio]?.bpm || '—'} BPM`) : '');
     return `
       <button class="mission-card ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}" style="--accent:${track.accent}" data-focus data-focus-key="mission:${m.id}" data-action="select-mission" data-id="${m.id}" data-help="${escapeHTML(m.name)} — ${escapeHTML(CONFIG.categories[m.category].label)}. ${escapeHTML(m.unlocked ? (m.description || '') : m.lockReason)}">
         <span class="mc-rail"></span>
@@ -883,14 +1031,10 @@ export class UIManager {
           ${categoryBadge(m.category)}
           <span class="mc-cat">${categoryLabel(m.category)}</span>
           ${diffPips(m.difficulty)}
-          <span class="mc-top-right">${m.exclusive ? '<span class="excl-chip">EXCLUSIVE</span>' : ''}${locked ? '<span class="lock-chip">LOCKED</span>' : ''}${m.progress.rewardRank ? `<span class="done-chip">${medalDot(m.progress.bestMedal)} ${medalWord(m.progress.bestMedal)}</span>` : ''}</span>
+          <span class="mc-top-right">${sideText ? `<span class="mc-best">${sideText}</span>` : ''}${m.exclusive ? '<span class="excl-chip" style="--accent:#ff5a6e">EXCLUSIVE</span>' : ''}${locked ? '<span class="lock-chip">LOCKED</span>' : ''}${m.progress.rewardRank ? `<span class="done-chip">${medalDot(m.progress.bestMedal)} ${medalWord(m.progress.bestMedal)}</span>` : ''}</span>
         </span>
         <strong class="mc-name">${escapeHTML(m.name)}</strong>
         <span class="mc-meta"><span>${escapeHTML(track.name)}</span><i></i><span>${escapeHTML(classText)}</span><i></i><span>${vpiText}</span></span>
-        <span class="mc-bottom">
-          <span class="mc-medals">${medalDot('bronze')} ${formatThreshold(m.medals.bronze, m.scoreType)}<span class="sep"></span>${medalDot('silver')} ${formatThreshold(m.medals.silver, m.scoreType)}<span class="sep"></span>${medalDot('gold')} ${formatThreshold(m.medals.gold, m.scoreType)}</span>
-          <span class="mc-best">${best ? `BEST ${best}` : (m.audio ? (MUSIC_BY_ID[m.audio]?.bpmLabel || `${MUSIC_BY_ID[m.audio]?.bpm || '—'} BPM`) : 'NO RECORD')}</span>
-        </span>
       </button>`;
   }
 
@@ -927,31 +1071,29 @@ export class UIManager {
         artist: music.title, usesTimeline, signatureCount: sigs.size, sigChanges, bpmLabel
       };
     })() : null;
-    const unlockText = mission.unlock?.completedMissions ? `Complete ${mission.unlock.completedMissions} missions` : 'Open to all racers';
     const unmetClass = reasonKinds.has('class') || reasonKinds.has('vehicle');
     const unmetVpi = reasonKinds.has('vpi_min') || reasonKinds.has('vpi_max');
     const unmetUnlock = reasonKinds.has('unlock');
     const startLabel = !eligibility.eligible
-      ? (reasonKinds.has('unlock') ? 'EVENT LOCKED' : 'VEHICLE NOT ELIGIBLE')
+      ? (reasonKinds.has('unlock') ? 'EVENT LOCKED' : 'CAR NOT ELIGIBLE')
       : (mission.category === 'music_rally' ? 'START RALLY' : 'START EVENT');
+    const accessText = mission.unlock?.completedMissions ? `Complete ${mission.unlock.completedMissions} missions` : 'Open to all';
     const scoreName = scoreLabel(mission.scoreType);
     return `
       <div class="briefing-head">
         <div><span class="eyebrow">EVENT BRIEFING</span><h3>${escapeHTML(mission.name)}</h3></div>
-        <div class="brief-tags">${categoryBadge(mission.category)}${diffPips(mission.difficulty)}</div>
+        <div class="brief-tags">${categoryBadge(mission.category)}${mission.exclusive ? '<span class="excl-chip" style="--accent:#ff5a6e">FRAUD LAYER ONLY</span>' : ''}${mission.progress.rewardRank ? `<span class="done-chip">${medalDot(mission.progress.bestMedal)} ${medalWord(mission.progress.bestMedal)}</span>` : ''}${diffPips(mission.difficulty)}</div>
       </div>
       <p class="brief-desc">${escapeHTML(mission.description)}</p>
-      <div class="brief-facts">
+      <div class="brief-facts brief-facts-8">
         <div><small>CIRCUIT</small><b>${escapeHTML(track.name)}</b></div>
         <div><small>FORMAT</small><b>${mission.category === 'music_rally' ? `${musicStats?.measures || 0} measures` : `${mission.laps} lap${mission.laps === 1 ? '' : 's'}`}</b></div>
         <div><small>SCORING</small><b>${scoreName}</b></div>
         <div><small>DIFFICULTY</small><b style="color:${CONFIG.difficulty[mission.difficulty].color}">${CONFIG.difficulty[mission.difficulty].label}</b></div>
-      </div>
-      <div class="req-list">
-        <div class="req-row ${unmetUnlock ? 'unmet' : ''}"><span>EVENT ACCESS</span><b>${escapeHTML(mission.unlocked ? 'Unlocked' : (mission.lockReason || unlockText))}</b></div>
-        <div class="req-row ${unmetClass ? 'unmet' : ''}"><span>REQUIRED CLASS</span><b>${escapeHTML(req.vehicleId ? VEHICLE_BY_ID[req.vehicleId]?.name || 'Specific vehicle' : classText)}</b></div>
-        <div class="req-row ${unmetVpi ? 'unmet' : ''}"><span>VPI WINDOW</span><b>${escapeHTML(vpiText)}</b></div>
-        <div class="req-row"><span>RECOMMENDED VPI</span><b>${mission.recommendedVPI != null ? mission.recommendedVPI : '—'}</b></div>
+        <div class="${unmetClass ? 'unmet' : ''}"><small>CLASS</small><b>${escapeHTML(req.vehicleId ? VEHICLE_BY_ID[req.vehicleId]?.name || 'Specific vehicle' : classText)}</b></div>
+        <div class="${unmetVpi ? 'unmet' : ''}"><small>VPI WINDOW</small><b>${escapeHTML(vpiText)}</b></div>
+        <div class="${unmetUnlock ? 'unmet' : ''}"><small>ACCESS</small><b>${escapeHTML(mission.unlocked ? 'Unlocked' : (mission.lockReason || accessText))}</b></div>
+        <div><small>RECOMMENDED VPI</small><b>${mission.recommendedVPI != null ? mission.recommendedVPI : '—'}</b></div>
       </div>
       <div class="elig-box ${eligibility.eligible ? 'ok' : 'bad'}">
         <div class="elig-title"><span class="elig-dot"></span>${eligibility.eligible ? 'VEHICLE ELIGIBLE' : 'ENTRY BLOCKED'}</div>
@@ -959,15 +1101,16 @@ export class UIManager {
           ? `<p><b>${escapeHTML(view.name)}</b> • ${view.classInfo.name} class • VPI ${view.vpi} (${view.tier.id}) meets all requirements.</p>`
           : `<p><b>${escapeHTML(view.name)}</b> cannot enter this event yet.</p><ul>${eligibility.reasons.map((r) => `<li><b>${escapeHTML(r.title)}</b> — ${escapeHTML(r.detail)}</li>`).join('')}</ul>`}
       </div>
-      <div class="medal-panel">
-        <div class="medal-panel-title"><span>MEDAL TARGETS</span><span>${scoreName}</span></div>
-        <div class="medal-row"><span>${medalDot('bronze')}<b>BRONZE</b></span><span>${formatThreshold(mission.medals.bronze, mission.scoreType)}</span><em>${formatScore(mission.rewards.bronze)} CR</em></div>
-        <div class="medal-row"><span>${medalDot('silver')}<b>SILVER</b></span><span>${formatThreshold(mission.medals.silver, mission.scoreType)}</span><em>${formatScore(mission.rewards.silver)} CR</em></div>
-        <div class="medal-row"><span>${medalDot('gold')}<b>GOLD</b></span><span>${formatThreshold(mission.medals.gold, mission.scoreType)}</span><em>${formatScore(mission.rewards.gold)} CR</em></div>
-        <div class="reward-line"><span>BASE VXP</span><span>${formatScore(mission.vxp || 60)} VXP on a clean finish</span></div>
+      <div class="medal-panel medal-strip">
+        <div class="medal-panel-title"><span>MEDAL TARGETS // ${scoreName}</span><span>${mission.progress.rewardRank ? `${medalWord(mission.progress.bestMedal)} • ${mission.progress.completions || 0} FINISH${mission.progress.completions === 1 ? '' : 'ES'}` : `BASE ${formatScore(mission.vxp || 60)} VXP`}</span></div>
+        <div class="medal-cols">
+          <div><span>${medalDot('bronze')}<b>BRONZE</b></span><strong>${formatThreshold(mission.medals.bronze, mission.scoreType)}</strong><em>${formatScore(mission.rewards.bronze)} CR</em></div>
+          <div><span>${medalDot('silver')}<b>SILVER</b></span><strong>${formatThreshold(mission.medals.silver, mission.scoreType)}</strong><em>${formatScore(mission.rewards.silver)} CR</em></div>
+          <div><span>${medalDot('gold')}<b>GOLD</b></span><strong>${formatThreshold(mission.medals.gold, mission.scoreType)}</strong><em>${formatScore(mission.rewards.gold)} CR</em></div>
+        </div>
       </div>
       ${music ? `
-      <div class="music-box">
+      <div class="music-box music-box-compact">
         <div class="music-box-head"><span class="eyebrow">SOUNDTRACK // MUSIC RALLY</span><span class="bpm-badge">${musicStats.bpmLabel}</span></div>
         <div class="music-stats">
           ${musicStats.usesTimeline ? `
@@ -981,20 +1124,18 @@ export class UIManager {
           <div><small>RALLY LENGTH</small><b>${formatTime(musicStats.total).replace(/^00:/, '')}</b></div>`}
         </div>
         ${music.supplied === false
-          ? `<div class="notice warn"><b>Soundtrack not supplied yet?</b> Put the song at <code>public/${escapeHTML(music.files?.[0] || music.file || '')}</code> (or <code>.mp3</code>); it is preloaded at boot. Until then the rally runs on a live beat clock at the configured BPM and clearly labels this on the HUD.</div>`
+          ? `<div class="notice warn"><b>Soundtrack not supplied yet.</b> Put the song at <code>public/${escapeHTML(music.files?.[0] || music.file || '')}</code> (or <code>.mp3</code>). Until then the rally runs on a live beat clock at the configured BPM.</div>`
           : musicStats.usesTimeline
-            ? `<div class="notice"><b>Live audio:</b> the supplied song plays in sync with a beat grid measured from its MIDI file: ${musicStats.signatureCount} time signatures (${musicStats.sigChanges} changes) and tempo ${escapeHTML(musicStats.bpmLabel)} across ${musicStats.measures} bars. In x/8 bars one beat is an eighth note, in x/4 bars a quarter note, and the beat strip in the HUD follows every change.</div>`
+            ? `<div class="notice"><b>Live audio:</b> the supplied song plays in sync with a beat grid measured from its MIDI file (${musicStats.signatureCount} time signatures, ${musicStats.sigChanges} changes, tempo ${escapeHTML(musicStats.bpmLabel)}). The beat strip in the HUD follows every change.</div>`
             : '<div class="notice"><b>Live audio:</b> the supplied song is preloaded at boot and plays in sync with the beat grid.</div>'}
       </div>` : ''}
-      ${mission.exclusive ? '<div class="notice"><b>Exclusive visualizer track:</b> this Fraud Layer circuit exists only for The Shattering Circle. Every reaction comes from the hotel, office and supermarket environments moving, colliding and breaking with the music; the camera is left alone.</div>' : ''}
       <div class="brief-actions">
         <button class="btn primary ${eligibility.eligible ? '' : 'blocked'}" data-focus data-focus-key="brief:start" data-action="launch-mission" data-help="${eligibility.eligible ? 'Start this event with your selected vehicle.' : 'Entry blocked. Check the highlighted requirements, or change your vehicle in the garage.'}">
           <span>${startLabel}</span><span class="btn-arrow">→</span>
         </button>
-        <button class="btn secondary" data-focus data-focus-key="brief:garage" data-action="garage-from-mission" data-help="Go to the garage to pick or upgrade a vehicle for this event.">
+        <button class="btn secondary small brief-garage" data-focus data-focus-key="brief:garage" data-action="garage-from-mission" data-help="Go to the garage to pick or upgrade a vehicle for this event.">
           <span>${eligibility.eligible ? 'CHANGE VEHICLE' : 'GO TO GARAGE'}</span>
         </button>
-        ${mission.progress.rewardRank ? `<div class="brief-complete">${medalDot(mission.progress.bestMedal)} Current best medal: ${medalWord(mission.progress.bestMedal)} • ${mission.progress.completions || 0} completion${mission.progress.completions === 1 ? '' : 's'}</div>` : ''}
       </div>`;
   }
 
@@ -1009,12 +1150,15 @@ export class UIManager {
     return `
       <section class="screen mission-screen active">
         <div class="screen-head compact">
-          <div><span class="eyebrow">EVENT BROWSER</span><h2>MISSIONS</h2></div>
-          <div class="head-stats">
-            <div><small>EVENTS DONE</small><b>${this.save.stats.missionsCompleted || 0} <span>/ ${MISSIONS.length}</span></b></div>
-            <div><small>GOLD</small><b>${this.save.stats.gold || 0}</b></div>
-            <div><small>SILVER</small><b>${this.save.stats.silver || 0}</b></div>
-            <div><small>BRONZE</small><b>${this.save.stats.bronze || 0}</b></div>
+          <div><span class="eyebrow">EVENT SELECT // ${this.missionCategory === 'all' ? 'ALL TYPES' : escapeHTML(categoryLabel(this.missionCategory).toUpperCase())}</span><h2>${this.missionCategory === 'all' ? 'EVENTS' : escapeHTML(categoryLabel(this.missionCategory).toUpperCase())}</h2></div>
+          <div class="head-side">
+            <div class="head-stats">
+              <div><small>EVENTS DONE</small><b>${this.save.stats.missionsCompleted || 0} <span>/ ${MISSIONS.length}</span></b></div>
+              <div><small>GOLD</small><b>${this.save.stats.gold || 0}</b></div>
+              <div><small>SILVER</small><b>${this.save.stats.silver || 0}</b></div>
+              <div><small>BRONZE</small><b>${this.save.stats.bronze || 0}</b></div>
+            </div>
+            <button class="tab-chip back-chip" data-focus data-focus-key="missions:back" data-action="missions-back" data-help="Go back to the race type selection.">← RACE TYPES</button>
           </div>
         </div>
         <div class="category-tabs">
@@ -1042,6 +1186,8 @@ export class UIManager {
   showMissions(preferredKey = null, preserveFocus = false) {
     this.hudActive = false;
     this.screen = 'missions';
+    this.missionTypePicker = false;
+    this.game.cancelMissionTypePreview();
     this.hideModals();
     // Re-evaluate category list in case profile completion unlocks changed.
     const list = this._missionList();

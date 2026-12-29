@@ -338,16 +338,32 @@ class Game {
     this.audio.enterMainMenuMusic({ firstEntry });
   }
 
-  /** Immediate main-menu apply (no transition). Called by enterGame and as a transition target. */
-  _applyMain() {
+  /**
+   * Immediate main-menu apply (no transition). Called by enterGame and as a transition target.
+   * raceCategory === true shows the in-menu race select (picker) on the remembered race type.
+   */
+  _applyMain(raceCategory = null) {
     this._stopRace();
     this.input.setPhase('menu');
-    this.ui.showMain();
+    this.cancelMissionTypePreview();
+    if (raceCategory === true) this.ui.openRaceSelect(null);
+    else if (raceCategory) this.ui.openRaceSelect(raceCategory);
+    else this.ui.showMain();
   }
 
   showMain() {
     if (this.starting) return;
     this.changeRoom('main', () => this._applyMain());
+  }
+
+  /**
+   * Race select inside the main menu. From the main menu this is immediate (no transition);
+   * from another room (for example Back in the event section) it uses the normal room transition.
+   */
+  openRaceSelect(category = null) {
+    if (this.starting) return;
+    const preset = category && category !== 'all' ? category : true;
+    this.changeRoom('main', () => this._applyMain(preset));
   }
 
   openRecords() {
@@ -379,7 +395,7 @@ class Game {
     this.audio.unlock();
     if (key === 'play') {
       this.audio.sfx('confirm');
-      this.openMissions('all', null);
+      this.openRaceSelect(null);
     } else if (key === 'garage') {
       this.audio.sfx('confirm');
       this.openGarage(null, {});
@@ -388,7 +404,7 @@ class Game {
       this.openTimeAttack(this.ui.selectedTrackId || TRACKS[0].id);
     } else if (key === 'musicrally') {
       this.audio.sfx('confirm');
-      this.openMissions('music_rally', null);
+      this.openRaceSelect('music_rally');
     } else if (key === 'records') {
       this.audio.sfx('tab');
       this.openRecords();
@@ -403,6 +419,7 @@ class Game {
 
   openMissions(category = 'all', missionId = null) {
     if (this.starting) return;
+    this.cancelMissionTypePreview();
     this.changeRoom('missions', () => {
       this._stopRace();
       this.input.setPhase('menu');
@@ -462,7 +479,7 @@ class Game {
     const ui = this.ui;
     const m = this._menuShow;
     const el = document.getElementById('menu-fade');
-    const inMenu = this._booted && ui.screen === 'main' && !ui.transitioning && !ui.splashing && !ui.loading && !this.starting;
+    const inMenu = this._booted && ui.screen === 'main' && !ui.missionTypePicker && !ui.transitioning && !ui.splashing && !ui.loading && !this.starting;
     if (!inMenu) {
       if (m.phase !== 'idle') { m.phase = 'idle'; m.timer = 0; m.p = 0; m.carId = null; }
       if (el && el.style.opacity !== '0') el.style.opacity = '0';
@@ -535,6 +552,30 @@ class Game {
     const mission = this.missionManager.getMission(this.ui.selectedMissionId);
     const track = (mission && TRACK_BY_ID[mission.track]) || TRACKS[0];
     this._syncPreview(track, this._selectedVehicleView());
+  }
+
+  /**
+   * Live 3D preview for the highlighted race type in the in-menu race select. Focus can sweep
+   * across tiles faster than a track preview builds, so non-immediate calls settle briefly first.
+   */
+  syncMissionTypePreview(category, immediate = false) {
+    this.cancelMissionTypePreview();
+    const mission = this.ui.getMissionTypePreviewMission(category);
+    const track = (mission && TRACK_BY_ID[mission.track]) || TRACKS[0];
+    const run = () => {
+      this._typePreviewTimer = null;
+      if (this.ui.screen !== 'main' || !this.ui.missionTypePicker) return;
+      this._syncPreview(track, this._selectedVehicleView());
+    };
+    if (immediate) run();
+    else this._typePreviewTimer = setTimeout(run, 180);
+  }
+
+  cancelMissionTypePreview() {
+    if (this._typePreviewTimer) {
+      clearTimeout(this._typePreviewTimer);
+      this._typePreviewTimer = null;
+    }
   }
 
   syncTrackPreview() {
