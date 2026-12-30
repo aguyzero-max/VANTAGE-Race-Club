@@ -31,8 +31,14 @@ const SETTINGS_TABS = [
   { id: 'graphics', label: 'GRAPHICS' },
   { id: 'audio', label: 'AUDIO' },
   { id: 'gameplay', label: 'GAMEPLAY' },
-  { id: 'controls', label: 'CONTROLS' }
+  { id: 'controls', label: 'CONTROLS' },
+  { id: 'slots', label: 'SAVE SLOTS' }
 ];
+// Save gate (VANTAGE 2.0): progress steps shown while an old 1.0 save is transferred or a new one is made.
+const SAVE_GATE_STEPS = {
+  transfer: ['Reading the old save', 'Checking the save version', 'Upgrading the save to v2', 'Writing the new auto save', 'Verifying the new save', 'Archiving the old save'],
+  fresh: ['Archiving the old save', 'Creating a new save', 'Writing the new auto save', 'Verifying the new save']
+};
 
 // Touch steering controls: the player can switch between the centred slider (default), the
 // original ◀ ▶ buttons, and a draggable steering wheel. The choice is kept between sessions.
@@ -150,8 +156,24 @@ export class UIManager {
     // In-menu race select (part of the main menu, no room transition).
     this.missionTypePicker = false;
     this.missionTypeFocus = null;
+    // VANTAGE 2.0: pre-splash save gate state, and the pending slot action that needs a second press.
+    this.saveGate = null;
+    this.slotConfirm = null;
+    this._impactTimer = null;
+    this._flashTimer = null;
 
     this.root = document.getElementById('ui');
+    // The save gate lives above the opening splash in its own root (outside #ui). Its buttons
+    // are found by the shared FocusManager because they sit inside a .modal-layer.open.
+    this.gateRoot = document.getElementById('save-gate-root');
+    if (this.gateRoot) {
+      this.gateRoot.addEventListener('click', (e) => this._onClick(e));
+      this.gateRoot.addEventListener('pointerover', (e) => {
+        if (!this.saveGate || this.saveGate.phase === 'progress') return;
+        const el = e.target.closest?.('[data-focus]');
+        if (el && el.getClientRects().length) this.focus.focus(el, { sound: false, scroll: false });
+      });
+    }
     // On-screen touch controls: one entry per finger (pointerId) holding a [data-touch] button.
     this._touchPointers = new Map();
     this.root.addEventListener('pointerdown', (e) => this._onTouchDown(e), { passive: false });
@@ -257,7 +279,7 @@ export class UIManager {
     const modalOpen = !!this.modalRoot.querySelector('.modal-layer.open');
     this.root.classList.toggle('is-hud', this.hudActive);
     this.root.classList.toggle('is-boot', this.screen === 'boot');
-    this.root.classList.toggle('no-chrome', modalOpen || this.loading || this.hudActive || this.screen === 'boot' || this.screen === 'cutscene');
+    this.root.classList.toggle('no-chrome', modalOpen || this.loading || this.hudActive || this.screen === 'boot' || this.screen === 'cutscene' || !!this.saveGate);
   }
 
   /**
@@ -317,6 +339,7 @@ export class UIManager {
         records: 'LB / RB switch record tabs.',
         settings: 'Use UP / DOWN to choose a row. LEFT / RIGHT changes its value.',
         credits: 'Back returns to the main menu.',
+        savegate: 'Choose how to bring your old save into the new save system.',
         cutscene: 'Press A or ENTER to continue.'
       }[this.screen] || '';
     }
@@ -424,6 +447,7 @@ export class UIManager {
   // Input events
   // ---------------------------------------------------------------------------------------
   handleInput(events) {
+    if (this.saveGate) { this._handleSaveGateInput(events); return; }
     if (this.loading || this.transitioning || this.splashing) return;
     if (this.remapping) {
       for (const ev of events) if (ev.type === 'back') this._cancelRemap();
@@ -670,7 +694,7 @@ export class UIManager {
   }
 
   _onClick(e) {
-    if (this.loading || this.transitioning || this.splashing) return;
+    if ((this.loading || this.transitioning || this.splashing) && !this.saveGate) return;
     // Sliders handle their own drag input; a tap on one must not count as a +1 step.
     if (e.target.closest?.('input.setting-range')) return;
     const el = e.target.closest?.('[data-action]');
@@ -811,6 +835,62 @@ export class UIManager {
       case 'setting-adjust': this.adjustSetting(el, Number(data.dir) || 1); break;
       case 'remap-key': this.startRemap(data.keyAction); break;
       case 'reset-settings': game.resetSettings(); this.showSettings('setting:reset', true); this.toast('Settings restored to defaults.', 'success'); break;
+      // VANTAGE 2.0 save gate (pre-splash legacy transfer) and save slot menu.
+      case 'savegate-transfer': game.saveGateChoose('transfer'); break;
+      case 'savegate-new': game.saveGateChoose('fresh'); break;
+      case 'savegate-retry': game.saveGateRetry(); break;
+      case 'savegate-continue': game.saveGateContinue(); break;
+      case 'savegate-offline': game.saveGateOffline(); break;
+      case 'slot-save': case 'slot-load': case 'slot-delete': {
+        const id = data.slot;
+        const op = action.split('-')[1];
+        const confirm = this.slotConfirm;
+        const info = game.saveManager.slotInfo(id);
+        if (!info || info.active) break;
+        if (!confirm || confirm.id !== id || confirm.op !== op) {
+          if (op !== 'save' && !info.exists) { game.audio.sfx('lock'); this.toast(`${info.label} is empty.`, 'error'); break; }
+          // Overwriting, loading and deleting need a second press to confirm. Saving into an empty slot is instant.
+          if (!(op === 'save' && !info.exists)) {
+            this.slotConfirm = { id, op };
+            game.audio.sfx('tab');
+            this.showSettings(`slot-confirm:${id}`, true);
+            break;
+          }
+        }
+        this.slotConfirm = null;
+        if (op === 'save') {
+          const res = game.saveManager.saveToSlot(id);
+          if (res.ok) { game.audio.sfx('positive'); this.toast(`Progress saved to ${info.label}.`, 'success'); }
+          else { game.audio.sfx('lock'); this.toast(res.reason || 'The slot could not be saved.', 'error', 4400); }
+          this.showSettings(`slot-save:${id}`, true);
+        } else if (op === 'load') {
+          const res = game.saveManager.loadSlot(id);
+          if (res.ok) {
+            game.afterProfileChange();
+            game.audio.sfx('positive');
+            this.toast(`Loaded ${info.label}. It is now the active save.`, 'success', 3400);
+            this.showSettings('stab:slots', true);
+          } else {
+            game.audio.sfx('lock');
+            this.toast(res.reason || 'The slot could not be loaded.', 'error', 4400);
+            this.showSettings(`slot-load:${id}`, true);
+          }
+        } else {
+          const res = game.saveManager.deleteSlot(id);
+          if (res.ok) { game.audio.sfx('confirm'); this.toast(`${info.label} deleted.`, 'success'); }
+          else { game.audio.sfx('lock'); this.toast(res.reason || 'The slot could not be deleted.', 'error'); }
+          this.showSettings(`stab:slots`, true);
+        }
+        break;
+      }
+      case 'slot-cancel': {
+        const id = data.slot;
+        const op = data.op || 'save';
+        this.slotConfirm = null;
+        game.audio.sfx('back');
+        this.showSettings(`slot-${op}:${id}`, true);
+        break;
+      }
       case 'result-retry': game.retryLast(); break;
       case 'result-continue': game.returnToRaceParent('result'); break;
       case 'result-garage': game.openGarageFromResult(); break;
@@ -2035,6 +2115,7 @@ export class UIManager {
     if (tab === 'graphics') {
       return [
         sel('graphics.resolution', 'Render Resolution', 'Auto follows the display up to a safe internal resolution. Fixed modes cap render height.', ['auto', '720p', '1080p', '1440p'], { auto: 'AUTO' }),
+        tog('graphics.dynamicResolution', 'Dynamic Resolution', 'With Render Resolution on AUTO, lower the 3D render scale in heavy scenes to hold a smoother frame rate, then raise it again when there is headroom.'),
         { kind: 'fullscreen', path: 'graphics.windowMode', label: 'Window Mode', help: 'Switch between windowed and fullscreen. Uses your browser fullscreen API.' },
         { kind: 'status', label: 'VSync', value: 'DISPLAY MANAGED', help: 'The browser compositor controls display sync. Use Frame-rate Limit to reduce render load.' },
         sel('graphics.fpsLimit', 'Frame-rate Limit', 'Caps updates and rendering. Unlimited renders every display refresh.', ['0', '30', '60', '120', '144'], { '0': 'UNLIMITED' }),
@@ -2061,6 +2142,7 @@ export class UIManager {
         range('gameplay.cameraDistance', 'Camera Distance', 'How far the chase camera sits behind the car.', 4, 10, 0.2),
         range('gameplay.cameraShake', 'Camera Shake', 'Strength of speed buzz, kerb rumble and collision kicks. Zero turns shake off.', 0, 1, 0.05),
         range('gameplay.fov', 'Field of View', 'Base camera angle. The view opens further as speed rises.', 50, 85, 1),
+        tog('gameplay.impactFlash', 'Impact Flash', 'Edge flashes on contact, GO, checkpoints and best laps. Turn off to use text, camera shake and sound only.'),
         tog('gameplay.vibration', 'Controller Vibration', 'Rumble on checkpoints, contact and finish for supported controllers.')
       ];
     }
@@ -2195,14 +2277,16 @@ export class UIManager {
     this.screen = 'settings';
     this.hideModals();
     const key = preferredKey || (preserve ? this.focus.captureKey() : null);
-    const rows = this._settingsRows(this.settingsTab);
+    const isSlots = this.settingsTab === 'slots';
+    const rows = isSlots ? [] : this._settingsRows(this.settingsTab);
+    if (!isSlots) this.slotConfirm = null;
     const tabIndex = SETTINGS_TABS.findIndex((t) => t.id === this.settingsTab);
     this._unmountReact();
     this.screenRoot.innerHTML = `
       <section class="screen settings-screen active">
         <div class="screen-head compact">
           <div><span class="eyebrow">SYSTEM CONFIGURATION // SAVED AUTOMATICALLY</span><h2>SETTINGS</h2></div>
-          <div class="head-stats"><div><small>SECTION</small><b>${String(tabIndex + 1).padStart(2, '0')} / ${String(SETTINGS_TABS.length).padStart(2, '0')}</b></div><div><small>PROFILE</small><b>LOCAL SAVE</b></div></div>
+          <div class="head-stats"><div><small>SECTION</small><b>${String(tabIndex + 1).padStart(2, '0')} / ${String(SETTINGS_TABS.length).padStart(2, '0')}</b></div><div><small>PROFILE</small><b>${isSlots ? 'SAVE SYSTEM V2' : 'LOCAL SAVE'}</b></div></div>
         </div>
         <div class="category-tabs">
           ${SETTINGS_TABS.map((t) => `<button class="tab-chip ${this.settingsTab === t.id ? 'active' : ''}" data-focus data-focus-key="stab:${t.id}" data-action="settings-tab" data-tab="${t.id}" data-help="Open ${t.label.toLowerCase()} settings.">${t.label}</button>`).join('')}
@@ -2210,22 +2294,250 @@ export class UIManager {
         </div>
         <div class="page-panel glass scroll-area settings-panel">
           <div class="settings-intro"><span class="eyebrow">${SETTINGS_TABS[tabIndex].label}</span><p>${this._settingsIntro(this.settingsTab)}</p></div>
-          <div class="settings-list">${rows.map((r) => this._settingRow(r)).join('')}</div>
-          <div class="settings-foot">${this._isTouchUI() ? 'Changes save immediately. Graphics settings apply live. Tap Main Menu to leave.' : 'Changes save immediately. Graphics settings apply live. Press B or click Main Menu to leave.'}</div>
+          ${isSlots ? this._saveSlotsMarkup() : `<div class="settings-list">${rows.map((r) => this._settingRow(r)).join('')}</div>`}
+          <div class="settings-foot">${isSlots
+            ? (this._isTouchUI() ? 'Changes save immediately. Tap a slot button to save, load or delete.' : 'Changes save immediately. Press A or click a slot button. Overwrite, load and delete ask for a second press.')
+            : (this._isTouchUI() ? 'Changes save immediately. Graphics settings apply live. Tap Main Menu to leave.' : 'Changes save immediately. Graphics settings apply live. Press B or click Main Menu to leave.')}</div>
         </div>
       </section>`;
     this._renderChrome();
     this.focus.refresh(key || `stab:${this.settingsTab}`);
   }
 
+  // ---------------------------------------------------------------------------------------
+  // Save slots (Settings -> Save Slots)
+  // ---------------------------------------------------------------------------------------
+  _slotDate(iso) {
+    if (!iso) return '—';
+    try {
+      return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso)).replace(',', ' •').toUpperCase();
+    } catch { return '—'; }
+  }
+
+  _saveSlotsMarkup() {
+    const slots = this.game.saveManager.listSlots();
+    return `<div class="slot-grid">${slots.map((s) => this._slotCard(s)).join('')}</div>`;
+  }
+
+  _slotCard(s) {
+    const confirm = this.slotConfirm && this.slotConfirm.id === s.id ? this.slotConfirm : null;
+    const cls = `slot-card ${s.active ? 'auto' : 'manual'} ${s.exists ? 'filled' : 'empty'} ${confirm ? 'confirming' : ''}`;
+    const status = s.active
+      ? (s.exists ? '<span class="slot-status on">ACTIVE • AUTOSAVED</span>' : '<span class="slot-status warn">NOT SAVING</span>')
+      : s.exists && s.ok ? '<span class="slot-status on">SAVED</span>'
+      : s.exists ? '<span class="slot-status bad">UNREADABLE</span>'
+      : '<span class="slot-status">EMPTY</span>';
+    let body = '';
+    let actions = '';
+    const sm = s.summary;
+    if (s.exists && s.ok && sm) {
+      const migrated = sm.migratedFrom ? `<span class="slot-migrated">TRANSFERRED FROM V${sm.migratedFrom}</span>` : '';
+      body = `
+        <div class="slot-car"><b>${escapeHTML(sm.car)}</b>${migrated}</div>
+        <div class="slot-facts">
+          <div><small>CREDITS</small><b>${formatScore(sm.credits)}</b></div>
+          <div><small>VEHICLES</small><b>${sm.owned} / ${sm.totalCars}</b></div>
+          <div><small>RACES + EVENTS</small><b>${formatNumber(sm.races)}</b></div>
+          <div><small>LICENCE</small><b title="${escapeHTML(sm.licenceName)}">LV ${sm.licenceLevel}</b></div>
+        </div>
+        <div class="slot-saved">SAVED ${escapeHTML(this._slotDate(s.savedAt))}${s.bytes ? ` • ${Math.max(1, Math.round(s.bytes / 102.4) / 10)} KB` : ''}</div>`;
+    } else if (s.exists && !s.ok) {
+      body = `<div class="slot-error-line"><b>THIS SLOT CANNOT BE READ</b><p>${escapeHTML(s.error || 'The save data is damaged.')}</p></div>`;
+    } else if (s.active) {
+      body = `<div class="slot-empty-line"><b>NO AUTO SAVE YET</b><p>The game saves here automatically as you play.</p></div>`;
+    } else {
+      body = `<div class="slot-empty-line"><b>EMPTY SLOT</b><p>Save a copy of your current progress here.</p></div>`;
+    }
+    if (s.active) {
+      actions = `<div class="slot-actions slot-note">${s.error ? escapeHTML(s.error) : 'The game writes to this slot automatically.'}</div>`;
+    } else if (confirm) {
+      const op = confirm.op;
+      const question = op === 'save' ? `OVERWRITE ${s.label}?` : op === 'load' ? `LOAD ${s.label}?` : `DELETE ${s.label}?`;
+      const detail = op === 'save' ? 'The saved copy in this slot is replaced with your current progress.'
+        : op === 'load' ? 'Your current AUTO save is replaced by this slot (the previous AUTO save is kept as a backup copy).'
+        : 'The saved copy in this slot is erased. This cannot be undone.';
+      actions = `
+        <div class="slot-confirm-box"><b>${question}</b><p>${detail}</p>
+          <div class="slot-btns">
+            <button type="button" class="slot-btn danger" data-focus data-focus-key="slot-confirm:${s.id}" data-action="slot-${op}" data-slot="${s.id}" data-help="Confirm: ${escapeHTML(question)}">CONFIRM</button>
+            <button type="button" class="slot-btn" data-focus data-focus-key="slot-cancel:${s.id}" data-action="slot-cancel" data-slot="${s.id}" data-op="${op}" data-help="Keep this slot as it is.">CANCEL</button>
+          </div>
+        </div>`;
+    } else {
+      const canLoad = s.exists;
+      actions = `
+        <div class="slot-btns">
+          <button type="button" class="slot-btn primary" data-focus data-focus-key="slot-save:${s.id}" data-action="slot-save" data-slot="${s.id}" data-help="${s.exists ? `Replace ${s.label} with your current progress.` : `Copy your current progress into ${s.label}.`}">${s.exists ? 'OVERWRITE' : 'SAVE HERE'}</button>
+          <button type="button" class="slot-btn${canLoad ? '' : ' disabled'}" data-focus data-focus-key="slot-load:${s.id}" data-action="slot-load" data-slot="${s.id}" data-help="${canLoad ? `Make ${s.label} the active save.` : `${s.label} is empty.`}">LOAD</button>
+          <button type="button" class="slot-btn${canLoad ? ' danger' : ' disabled'}" data-focus data-focus-key="slot-delete:${s.id}" data-action="slot-delete" data-slot="${s.id}" data-help="${canLoad ? `Erase ${s.label}.` : `${s.label} is empty.`}">DELETE</button>
+        </div>`;
+    }
+    return `
+      <article class="${cls}" data-slot-card="${s.id}">
+        <header class="slot-head"><b>${s.label}</b>${status}</header>
+        <div class="slot-body">${body}</div>
+        ${actions}
+      </article>`;
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Save gate (shown before the opening splash when a 1.0 save is found)
+  // ---------------------------------------------------------------------------------------
+  hideSaveGate() {
+    this.saveGate = null;
+    if (this.gateRoot) this.gateRoot.innerHTML = '';
+    this._refreshChromeVisibility();
+  }
+
+  _handleSaveGateInput(events) {
+    if (!this.saveGate || this.saveGate.phase === 'progress') return;
+    for (const ev of events) {
+      if (ev.type === 'nav') this.focus.move(ev.dir);
+      else if (ev.type === 'confirm') {
+        const now = performance.now();
+        if (now - this._lastConfirmAt < 170) continue;
+        this._lastConfirmAt = now;
+        this.focus.activate();
+      }
+      // Back does nothing here: the player must choose transfer or a new save.
+    }
+  }
+
+  /** Render one save-gate phase. state: { phase, option, summary, result } */
+  showSaveGate(state) {
+    if (!this.gateRoot) return;
+    const prev = this.saveGate || {};
+    const gate = this.saveGate = { ...prev, ...state };
+    const phase = gate.phase;
+    const isTransfer = gate.option === 'transfer';
+    const optionWord = isTransfer ? 'TRANSFER' : 'NEW SAVE';
+    let inner = '';
+    let focusKey = 'savegate:transfer';
+    if (phase === 'choice') {
+      const sum = gate.summary || {};
+      const problem = sum.problem ? `<div class="sg-problem"><b>THE OLD SAVE MAY NOT TRANSFER</b><p>${escapeHTML(sum.problem)}</p></div>` : '';
+      inner = `
+        <span class="eyebrow">SAVE SYSTEM 2.0 // OLD SAVE FOUND</span>
+        <h2 id="savegate-title">TRANSFER YOUR SAVE?</h2>
+        <p class="savegate-lead">A save from the previous version of VANTAGE was found on this device. Move it into the new save system, or start again from zero.</p>
+        <div class="savegate-old">
+          <div class="sg-old-head"><span>OLD SAVE • VERSION ${sum.version ?? 1}</span><b>DATA FOUND</b></div>
+          <div class="sg-old-grid">
+            <div><small>CREDITS</small><b>${sum.credits != null ? formatScore(sum.credits) : '—'}</b></div>
+            <div><small>VEHICLES</small><b>${sum.cars != null ? `${sum.cars} / ${VEHICLES.length}` : '—'}</b></div>
+            <div><small>RACES + EVENTS</small><b>${sum.races != null ? formatNumber(sum.races) : '—'}</b></div>
+            <div><small>MISSIONS WON</small><b>${sum.missions != null ? formatNumber(sum.missions) : '—'}</b></div>
+          </div>
+          ${sum.car ? `<div class="sg-old-car">LAST CAR <b>${escapeHTML(sum.car)}</b>${sum.createdAt ? ` • CREATED ${escapeHTML(formatDate(sum.createdAt))}` : ''}</div>` : ''}
+        </div>
+        ${problem}
+        <p class="savegate-warn"><b>Transfer</b> upgrades the old save to v2 and keeps a backup copy of the original. <b>Start a new save</b> keeps the old save as an archived backup and gives you a fresh profile. Nothing changes until you choose.</p>
+        <div class="savegate-actions">
+          <button type="button" class="btn primary" data-focus data-focus-key="savegate:transfer" data-action="savegate-transfer" data-help="Upgrade the old save and keep all of its progress.">TRANSFER MY SAVE</button>
+          <button type="button" class="btn secondary" data-focus data-focus-key="savegate:new" data-action="savegate-new" data-help="Archive the old save as a backup and start a fresh profile.">START A NEW SAVE</button>
+        </div>
+        <p class="savegate-foot"><kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> CHOOSE <span class="sep"></span> <kbd>A</kbd> / <kbd>ENTER</kbd> SELECT</p>`;
+    } else if (phase === 'progress') {
+      const labels = SAVE_GATE_STEPS[gate.option === 'transfer' ? 'transfer' : 'fresh'];
+      gate.stepStates = labels.map(() => ({ status: 'pending', detail: '' }));
+      inner = `
+        <span class="eyebrow">SAVE SYSTEM 2.0 // ${optionWord}</span>
+        <h2 id="savegate-title">${isTransfer ? 'TRANSFERRING SAVE' : 'CREATING NEW SAVE'}</h2>
+        <div class="sg-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sg-progress">
+          <div class="sg-bar"><i id="sg-bar-fill"></i></div><b id="sg-pct">0%</b>
+        </div>
+        <ol class="sg-steps" id="sg-steps">
+          ${labels.map((label, i) => `<li data-step="${i}" class="pending"><span class="sg-dot" aria-hidden="true"></span><div><b>${escapeHTML(label)}</b><small></small></div></li>`).join('')}
+        </ol>
+        <p class="savegate-foot">Keep this tab open until the save is verified.</p>`;
+    } else if (phase === 'done') {
+      const sm = gate.result?.summary || {};
+      focusKey = 'savegate:continue';
+      inner = `
+        <span class="eyebrow">SAVE SYSTEM 2.0 // COMPLETE</span>
+        <h2 id="savegate-title">${isTransfer ? 'SAVE TRANSFERRED' : 'NEW SAVE READY'}</h2>
+        <div class="sg-result ok">
+          <div class="sg-result-mark" aria-hidden="true">✓</div>
+          <div>
+            <b>${isTransfer ? 'Your old progress is now on the new save system.' : 'Your new profile is ready.'}</b>
+            <p>${escapeHTML(sm.car || 'Falcon S')} • ${sm.owned ?? 0} / ${sm.totalCars ?? VEHICLES.length} vehicles • ${formatScore(sm.credits ?? 0)} CR • ${formatNumber(sm.races ?? 0)} races + events</p>
+            <p class="muted">${isTransfer ? `Upgraded from v${sm.migratedFrom ?? 1} to v2. The original old save is archived as a backup.` : 'The old save is archived as a backup.'} The game saves automatically from now on.</p>
+          </div>
+        </div>
+        <div class="savegate-actions">
+          <button type="button" class="btn primary" data-focus data-focus-key="savegate:continue" data-action="savegate-continue" data-help="Continue to the opening splash and the title screen.">CONTINUE</button>
+        </div>`;
+    } else {
+      // Error: list the reason and offer a retry, a new save (after a failed transfer) or offline play.
+      focusKey = 'savegate:retry';
+      const res = gate.result || {};
+      inner = `
+        <span class="eyebrow">SAVE SYSTEM 2.0 // ERROR</span>
+        <h2 id="savegate-title">${isTransfer ? 'TRANSFER FAILED' : 'NEW SAVE FAILED'}</h2>
+        <div class="sg-result bad">
+          <div class="sg-result-mark" aria-hidden="true">!</div>
+          <div>
+            <b>What happened</b>
+            <p class="sg-reason" id="sg-reason">${escapeHTML(res.reason || 'The save could not be completed.')}</p>
+            <p class="muted">Reason code: ${escapeHTML(res.code || 'UNKNOWN')}. ${res.code === 'LEGACY_DAMAGED' ? 'Your original old save is untouched.' : 'Your old save was not changed.'}</p>
+          </div>
+        </div>
+        <div class="savegate-actions">
+          <button type="button" class="btn primary" data-focus data-focus-key="savegate:retry" data-action="savegate-retry" data-help="Try the same option again.">TRY AGAIN</button>
+          ${isTransfer
+            ? `<button type="button" class="btn secondary" data-focus data-focus-key="savegate:new" data-action="savegate-new" data-help="Archive the old save as a backup and start a fresh profile.">START A NEW SAVE</button>`
+            : `<button type="button" class="btn ghost" data-focus data-focus-key="savegate:offline" data-action="savegate-offline" data-help="Play without saving. Progress is lost when the page closes.">PLAY WITHOUT SAVING</button>`}
+        </div>
+        <p class="savegate-foot"><kbd>◀</kbd><kbd>▶</kbd><kbd>▲</kbd><kbd>▼</kbd> CHOOSE <span class="sep"></span> <kbd>A</kbd> / <kbd>ENTER</kbd> SELECT</p>`;
+    }
+    this.gateRoot.innerHTML = `
+      <div class="modal-layer savegate-layer open" role="dialog" aria-modal="true" aria-labelledby="savegate-title">
+        <div class="modal-backdrop"></div>
+        <div class="modal savegate-modal glass">${inner}</div>
+      </div>`;
+    this._refreshChromeVisibility();
+    this.focus.refresh(focusKey);
+  }
+
+  /** In-place progress update during a transfer / new save. */
+  updateSaveGateProgress(step) {
+    const gate = this.saveGate;
+    if (!gate || gate.phase !== 'progress' || !step) return;
+    const states = gate.stepStates || (gate.stepStates = []);
+    const total = Math.max(1, step.total || states.length || 1);
+    if (step.index >= 0 && step.index < total) {
+      const prev = states[step.index] || { status: 'pending', detail: '' };
+      states[step.index] = { status: step.status === 'done' || step.status === 'error' ? step.status : 'active', detail: step.detail || prev.detail || '' };
+    }
+    const list = this.gateRoot?.querySelector('#sg-steps');
+    if (list) {
+      states.forEach((s, i) => {
+        const li = list.querySelector(`li[data-step="${i}"]`);
+        if (!li) return;
+        li.className = s.status;
+        const small = li.querySelector('small');
+        if (small) small.textContent = s.detail || '';
+      });
+    }
+    const done = states.filter((s) => s.status === 'done').length;
+    const pct = step.status === 'complete' ? 100 : Math.round(Math.min(1, (done + (states.some((s) => s.status === 'active') ? 0.4 : 0)) / total) * 100);
+    const fill = this.gateRoot?.querySelector('#sg-bar-fill');
+    const label = this.gateRoot?.querySelector('#sg-pct');
+    const bar = this.gateRoot?.querySelector('#sg-progress');
+    if (fill) fill.style.width = `${pct}%`;
+    if (label) label.textContent = `${pct}%`;
+    if (bar) bar.setAttribute('aria-valuenow', String(pct));
+  }
+
   _settingsIntro(tab) {
     return {
       graphics: 'Scale the renderer to your hardware. Resolution, shadow, reflection, texture and bloom settings apply immediately. VSync is controlled by the browser compositor.',
       audio: 'Five independent volume buses. Engine and environment layers use the engine and environment buses; Music Rally soundtracks follow the music bus.',
-      gameplay: 'Tune steering, camera and force feedback. These values do not change vehicle performance or VPI.',
+      gameplay: 'Tune steering, camera and impact feedback. These values do not change vehicle performance or VPI.',
       controls: this._isTouchUI()
         ? 'Choose the on-screen touch steering control here. Stick deadzone and steering curve tune a connected gamepad. Keyboard bindings can be changed on a device with a keyboard.'
-        : 'Keyboard bindings are remappable. The controller uses the standard gamepad layout, with deadzone, steering curve and rumble controls.'
+        : 'Keyboard bindings are remappable. The controller uses the standard gamepad layout, with deadzone, steering curve and rumble controls.',
+      slots: 'The game keeps saving to the AUTO slot automatically. Copy your progress into SLOT 1, 2 or 3 as a backup, load a slot to make it the active save, or delete slots you no longer need. Loading a slot replaces the AUTO slot; the previous AUTO save is kept as a backup copy.'
     }[tab] || '';
   }
 
@@ -2334,7 +2646,7 @@ export class UIManager {
     this.screenRoot.innerHTML = `
       <section class="screen credits-screen active">
         <div class="screen-head compact">
-          <div><span class="eyebrow">PRODUCTION NOTES // BUILD 1.0</span><h2>CREDITS</h2></div>
+          <div><span class="eyebrow">PRODUCTION NOTES // BUILD 2.0</span><h2>CREDITS</h2></div>
           <div class="head-stats"><div><small>ENGINE</small><b>THREE.JS / WEBGL</b></div><div><small>BUILD</small><b>VITE</b></div></div>
         </div>
         <div class="page-panel glass scroll-area credits-panel">
@@ -2413,7 +2725,9 @@ export class UIManager {
     const beats = Math.max(1, info.beatsPerMeasure || 4);
     const totalMeasures = info.totalMeasures || 0;
     return `
-      <div class="race-hud" id="hud-inner" style="--hud-accent:${accent}">
+      <div class="race-hud" id="hud-inner" style="--hud-accent:${accent};--speed-v:0">
+        <div class="hud-speed-fx" aria-hidden="true"></div>
+        <div class="hud-flash" id="hud-flash" aria-hidden="true"></div>
         <div class="hud-top">
           <div class="hud-event"><span class="hud-label">${escapeHTML(info.eyebrow || 'EVENT')}</span><b>${escapeHTML(info.eventName || '')}</b><small>${escapeHTML(info.subtitle || '')}</small></div>
           <div class="hud-timer"><span class="hud-label">RACE TIME</span><b id="hud-time">00:00.000</b><div class="hud-delta" id="hud-delta"></div></div>
@@ -2533,7 +2847,7 @@ export class UIManager {
     this._applyTouchSteerVisual(0);
     this.game.input.setTouchSteer?.(0);
     this.hudEl = {};
-    for (const id of ['hud-inner', 'hud-time', 'hud-delta', 'hud-obj-label', 'hud-obj-main', 'hud-obj-sub', 'hud-map', 'hud-map-progress', 'hud-laptimes', 'hud-toasts', 'hud-rally', 'hud-rally-mode', 'hud-rally-section', 'hud-rally-measure', 'hud-rally-beats', 'hud-rally-fill', 'hud-rally-score', 'hud-rally-left', 'hud-rally-warning', 'hud-drift', 'hud-drift-score', 'hud-drift-fill', 'hud-drift-sub', 'hud-countdown', 'hud-wrongway', 'hud-section', 'hud-speed', 'hud-speed-fill', 'hud-gear', 'hud-top', 'hud-bestlap', 'hud-throttle', 'hud-brake']) {
+    for (const id of ['hud-inner', 'hud-flash', 'hud-time', 'hud-delta', 'hud-obj-label', 'hud-obj-main', 'hud-obj-sub', 'hud-map', 'hud-map-progress', 'hud-laptimes', 'hud-toasts', 'hud-rally', 'hud-rally-mode', 'hud-rally-section', 'hud-rally-measure', 'hud-rally-beats', 'hud-rally-fill', 'hud-rally-score', 'hud-rally-left', 'hud-rally-warning', 'hud-drift', 'hud-drift-score', 'hud-drift-fill', 'hud-drift-sub', 'hud-countdown', 'hud-wrongway', 'hud-section', 'hud-speed', 'hud-speed-fill', 'hud-gear', 'hud-top', 'hud-bestlap', 'hud-throttle', 'hud-brake']) {
       this.hudEl[id] = document.getElementById(id);
     }
     this._hudCache = {};
@@ -2597,11 +2911,15 @@ export class UIManager {
     this._setHudText('hud-gear', String(hud.gear));
     this._setHudText('hud-top', String(hud.topSpeed));
     this._setHudText('hud-bestlap', hud.bestLapMs != null ? formatTimeShort(hud.bestLapMs) : '--');
-    const pct = clamp(hud.speedKmh / Math.max(1, this.raceInfo.vehicleView?.stats.topSpeed || 300), 0, 1) * 100;
+    const speedTop = Math.max(1, this.raceInfo.vehicleView?.stats.topSpeed || 300);
+    const pct = clamp(hud.speedKmh / speedTop, 0, 1) * 100;
     if (this._hudCache.speedFill !== pct.toFixed(1)) {
       this._hudCache.speedFill = pct.toFixed(1);
       e['hud-speed-fill'].style.strokeDasharray = `${pct.toFixed(1)} 100`;
     }
+    // Speed vignette: fades in above ~55% of top speed (hidden under reduced motion in CSS).
+    const speedV = hud.state === 'running' ? clamp((hud.speedKmh / speedTop - 0.55) / 0.45, 0, 1).toFixed(2) : '0';
+    if (this._hudCache.speedV !== speedV) { this._hudCache.speedV = speedV; e['hud-inner']?.style.setProperty('--speed-v', speedV); }
     const thr = Math.round(clamp(hud.throttle, 0, 1) * 100);
     const brk = Math.round(clamp(hud.brake, 0, 1) * 100);
     if (this._hudCache.thr !== thr) { this._hudCache.thr = thr; e['hud-throttle'].style.height = `${thr}%`; }
@@ -2797,6 +3115,33 @@ export class UIManager {
 
   onCollision(info) {
     this._hudToast('CONTACT', `BARRIER HIT ${info.collisions} — CLEAN BONUS LOST`, 'bad');
+  }
+
+  /**
+   * Feedback bundle for race events (game-feel): impact, go, checkpoint, lap, best.
+   * Flashes respect the Impact Flash setting and prefers-reduced-motion; camera shake is
+   * handled separately by the camera rig and its Camera Shake setting.
+   */
+  onFeedback(info) {
+    if (!info) return;
+    const root = this.hudEl?.['hud-inner'];
+    if (!root) return;
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const allowFlash = this.game.save?.data?.settings?.gameplay?.impactFlash !== false && !reduce;
+    const flash = this.hudEl?.['hud-flash'];
+    if (info.kind === 'impact') {
+      clearTimeout(this._impactTimer);
+      root.classList.remove('impact');
+      void root.offsetWidth;
+      root.classList.add('impact');
+      this._impactTimer = setTimeout(() => root.classList.remove('impact'), 280);
+    }
+    if (!allowFlash || !flash || !info.kind) return;
+    clearTimeout(this._flashTimer);
+    flash.className = 'hud-flash';
+    void flash.offsetWidth;
+    flash.className = `hud-flash ${info.kind}`;
+    this._flashTimer = setTimeout(() => { flash.className = 'hud-flash'; }, 460);
   }
 
   onReset() {

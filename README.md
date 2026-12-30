@@ -327,6 +327,105 @@ See `public/audio/README.md` for exactly which files go where and how to add mor
 - **Original/procedural**: all vehicles, circuits, scenery and textures; the electric
   engine voice, tyre sounds, countdown/beat cues, race music and fallback room music.
 
+## VANTAGE 2.0
+
+Version 2.0.0 rebuilds the save system and applies the game-feel, audio-design,
+performance and game-UI skills across the game.
+
+### Save system v2
+
+- **Storage**: `localStorage` keys `vantage-race-club.save.v2.auto` (the live profile),
+  `vantage-race-club.save.v2.slot1` to `.slot3` (manual snapshots), each with `.tmp` and
+  `.bak` companions. The old key `vantage-race-club.save.v1` is only read at boot; after a
+  transfer or a new save it is archived as `vantage-race-club.save.v1.migrated`.
+- **Envelope**: `{ format: 'vantage-save', version: 2, slot, savedAt, checksum, data }`.
+  The checksum is FNV-1a over the serialised `data`; a save that fails the check, fails
+  validation or cannot be parsed is rejected on load. Saves with a newer `version` than
+  the game understands are refused and never overwritten (autosave switches off and the
+  boot toast says so).
+- **Writes**: every write goes to `.tmp`, is read back and verified, then the previous
+  primary is copied to `.bak` and the `.tmp` is promoted to primary. A failed write
+  (including a full storage quota) rolls back and reports `NO_SPACE`.
+- **Loads**: the primary is checked first; if it is missing or damaged the `.bak` copy is
+  used (boot toast `BACKUP_USED`). If both are damaged, the files are quarantined as
+  `.corrupt` and a fresh profile starts with a notice (`CORRUPT`, or the specific check code).
+- **Migration chain**: `MIGRATIONS = { 1: v1 -> v2 }`, a pure function. It keeps every
+  existing field, stamps `updatedAt`, adds `migrated: { from: 1, to: 2, at, app: 'VANTAGE 2.0' }`
+  and fills in the story rule for old saves that have no `story` field.
+
+### Pre-splash save gate
+
+When an old v1 save is found and no valid v2 auto save exists, the game shows a gate
+**before** the "Presents…" splash. No auto save is written while the old save is still
+pending.
+
+1. **Choice**: a summary of the old save (credits, vehicles, races + events, missions won,
+   last car, created date) with **TRANSFER MY SAVE** and **START A NEW SAVE**. If the old
+   save cannot be read, the card shows a problem line first.
+2. **Progress**: transfer runs six steps (reading the old save, checking the save version,
+   upgrading the save to v2, writing the new auto save, verifying the new save, archiving
+   the old save); a new save runs four steps (archiving the old save, creating a new save,
+   writing the new auto save, verifying the new save). Each step shows a status and a
+   percentage bar.
+3. **Confirmation**: `SAVE TRANSFERRED` or `NEW SAVE READY` with a summary of the result.
+   **CONTINUE** drops the player into the "Presents…" splash and then the game as usual.
+4. **Errors**: `TRANSFER FAILED` or `NEW SAVE FAILED` with what happened, the specific
+   reason, a reason code (`LEGACY_DAMAGED`, `LEGACY_MISSING`, `NEWER_VERSION`,
+   `UPGRADE_FAILED`, `ARCHIVE_FAILED`, `NO_SPACE`, `WRITE_FAILED`, `VERIFY_FAILED`,
+   `STORAGE_BLOCKED`, or `UNKNOWN`), and recovery buttons. Failed transfers leave the old
+   save untouched and offer TRY AGAIN and START A NEW SAVE; a failed new save leaves the
+   old save in place and offers TRY AGAIN and PLAY WITHOUT SAVING (saving stays off for
+   that session, with a notice after boot).
+
+The gate works with keyboard, controller and pointer input. If both an old save and a
+valid v2 auto save exist, the v2 auto save wins and the leftover old save is archived
+quietly.
+
+### Save slots in Settings
+
+Settings has a **SAVE SLOTS** tab with the AUTO SAVE card and SLOT 1 to 3. Each card shows
+the car, credits, vehicles, races + events, licence level and the save time and size.
+
+- **SAVE HERE** copies the current profile into an empty slot immediately.
+- **OVERWRITE**, **LOAD** and **DELETE** ask for a second press on the card (CONFIRM / CANCEL)
+  before they run. LOAD replaces the live AUTO save with the slot and keeps the previous
+  AUTO save as its `.bak` copy.
+- Slots use the same envelope, checksum and atomic write as the AUTO save, so a damaged
+  slot shows as damaged instead of loading; a slot that lost its primary falls back to
+  its `.bak`.
+
+### Game feel
+
+- **Camera shake**: trauma-based (shake strength is trauma squared, decays in real time);
+  heavy barrier contact adds 0.55 trauma, Music Rally show events use the same channel.
+- **Hit-stop**: a heavy barrier hit freezes the physics step and the race clock for 55 ms
+  while the camera and HUD keep running.
+- **GO kick**: a short field-of-view punch on GO that fades with the GO flash.
+- **HUD feedback**: a GO flash, an impact flash with a speedometer kick, checkpoint, lap
+  and best-lap flashes, and a speed vignette that fades in above about 55% of top speed.
+  Flashes respect the **Impact Flash** setting and `prefers-reduced-motion`; camera shake
+  respects **Camera Shake**.
+
+### Audio design
+
+- A master limiter (`DynamicsCompressor`, threshold -3 dB, ratio 12) sits before the output
+  so stacked engine, music and effect layers stay near -3 dBFS.
+- Volume sliders map to gain with a `x^1.7` curve, giving finer control at low volumes.
+- Repeated sound effects vary their pitch by about ±4% and level by about ±7%, except UI
+  and reward sounds.
+
+### Performance and UI
+
+- **Dynamic resolution**: in a race or preview with Resolution set to AUTO, the render
+  scale drops 15% after about 2.4 s below roughly 42 fps (EMA frame time over 24 ms) and
+  rises 10% after about 6 s above roughly 57 fps (under 17.5 ms), between 0.6x and 1.0x.
+  Stalls over 600 ms (tab switches, first-frame shader work) are ignored. It can be
+  switched off in Settings -> Graphics (**Dynamic Resolution**).
+- New Settings rows: **Dynamic Resolution** (Graphics) and **Impact Flash** (Gameplay).
+- Safe-area padding on the top bar, help bar, page screens, main-menu hero and modals for
+  notched phones; reduced-motion rules hide the speed vignette and flashes.
+- Credits show **BUILD 2.0**; `package.json` version is `2.0.0`.
+
 ## Verification notes
 
 Story cutscene (checked in the preview browser with a fresh save; the preview machine renders
@@ -537,6 +636,42 @@ was also checked (all three environments shown at once). Not checked in a browse
 world has not been rendered, so the look, draw cost and frame rate on real hardware, the
 readability of the portals and the feel of the tumbling furniture still need one play
 through in a browser.
+
+VANTAGE 2.0 (checked on the dev build in the preview browser and with headless SaveManager
+tests; the preview machine renders in software, so this is not a test of real-device
+smoothness, shake feel or sound): SaveManager headless tests, 41 checks: fresh profile,
+envelope checksum, v1 transfer with archive and story fill, start-new with old save archived,
+slot save / overwrite / load / delete, `.bak` fallback for a slot and for the auto save,
+newer version refused and not overwritten, quota failure rolling back, damaged old save
+(`LEGACY_DAMAGED`), old save from a newer version (`NEWER_VERSION`), reset. In the browser:
+a fresh origin showed no gate and booted through the splash to the title on a v2 auto save;
+with a v1 save seeded and no v2 keys, the gate appeared before the splash (splash not
+popped, no v2 auto save written), the choice card listed 12,345 credits / 7 of 14 vehicles /
+23 races + events / 4 missions won, the progress screen showed the six steps and a percent
+bar, the result screen read SAVE TRANSFERRED, and storage held only `v2.auto` (version 2,
+12,345 credits, `migrated.from` 1) and the archived old save; CONTINUE closed the gate, the
+splash popped, and boot finished with 12,345 credits. With a damaged old save, the choice
+card showed the problem, TRANSFER MY SAVE ended on TRANSFER FAILED with the reason, reason
+code LEGACY_DAMAGED and the old save untouched; START A NEW SAVE ran the four steps to NEW
+SAVE READY (5,000 credits, old save archived) and Enter on CONTINUE went on to the splash and
+title. In Settings -> SAVE SLOTS: four cards; saving into an empty slot was instant; OVERWRITE
+/ LOAD / DELETE each opened the confirm box and CANCEL left the slot unchanged; LOAD replaced
+the live credits (777 -> 4,321) in the save, the top bar and the cards; DELETE emptied the
+slot; a confirm event sent through the input manager on a focused SAVE HERE button saved
+SLOT 2. After a page reload there was no gate, SLOT 2 was still listed and the card showed
+LV 1. In a Time Attack run: GO set the `go` HUD flash, a barrier hit set the `impact` flash
+and the speedometer kick class, hit-stop held for 70 update steps (0.055 s per hit, 35 hits),
+camera trauma peaked at 0.46 and the field of view rose with speed; the speed vignette value
+was 0.96 at 98% of top speed, 0.34 at 70% and 0.00 at 50%; the Impact Flash setting off kept
+the flash off while GO still played its other feedback; the master limiter existed with
+threshold -3 and ratio 12 on a running AudioContext. Dynamic resolution was stepped with a
+controlled clock: scale 1 -> 0.85 after 2.4 s of 30 ms frames, 0.85 -> 0.95 after fast 8 ms
+frames, and switching the setting off restored the base pixel ratio. Screenshots reviewed:
+choice, progress, done, error (desktop and 390 px wide), the title after the gate, and the
+SAVE SLOTS tab empty, confirming and filled. Not checked: the feel of hit-stop and shake on
+real hardware, audible limiter and SFX-variation results by ear, real-device frame rate
+with dynamic resolution, controller input on the gate, and the PLAY WITHOUT SAVING path in
+a real quota failure (covered by the headless rollback test only).
 
 `scripts/calibrate.mjs` is a developer sanity tool for checking track drivability. It is not
 part of the game.

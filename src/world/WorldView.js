@@ -80,6 +80,12 @@ export class WorldView {
     this.w = window.innerWidth;
     this.h = window.innerHeight;
     this.graphics = initialGraphics || null;
+    // Dynamic resolution (performance pass): with Render Resolution on AUTO, the 3D render scale
+    // moves between 60% and 100% of the base pixel ratio to hold the frame rate. The UI is DOM,
+    // so text and menus stay sharp at every scale.
+    this.dynScale = 1;
+    this.basePixelRatio = 1;
+    this._dyn = { last: 0, ema: 0, sinceCheck: 0, lowFor: 0, highFor: 0 };
 
     this._dragging = false;
     this._lastX = 0;
@@ -144,7 +150,7 @@ export class WorldView {
     this._applyBloom();
   }
 
-  _pixelRatioFor(g) {
+  _basePixelRatio(g) {
     const dpr = window.devicePixelRatio || 1;
     if (g.resolution && g.resolution !== 'auto') {
       const target = parseInt(g.resolution, 10) || 1080;
@@ -152,6 +158,61 @@ export class WorldView {
     }
     const cap = this.effects === 'high' ? 1.5 : this.effects === 'medium' ? 1.15 : 1.0;
     return Math.min(dpr, cap);
+  }
+
+  _dynamicAllowed() {
+    const g = this.graphics;
+    return !!g && (g.resolution || 'auto') === 'auto' && g.dynamicResolution !== false;
+  }
+
+  /** Re-apply the render scale (base pixel ratio × dynamic scale) to the renderer and composer. */
+  _applyPixelRatio() {
+    const scale = this._dynamicAllowed() ? this.dynScale : 1;
+    this.pixelRatio = this.basePixelRatio * scale;
+    const w = Math.max(1, this.w), h = Math.max(1, this.h);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.pixelRatio);
+      this.composer.setSize(w, h);
+    }
+  }
+
+  /**
+   * Measure real frame time while a 3D race or preview is on screen and step the dynamic render
+   * scale: down 15% after ~2.4 s below ~42 fps, up 10% after ~6 s above ~57 fps.
+   */
+  _updateDynamicResolution() {
+    const now = performance.now();
+    const d = this._dyn;
+    if (d.last === 0) { d.last = now; return; }
+    const frameMs = now - d.last;
+    d.last = now;
+    if (!this._dynamicAllowed() || (this.mode !== 'race' && this.mode !== 'preview')) {
+      d.ema = 0; d.sinceCheck = 0; d.lowFor = 0; d.highFor = 0;
+      return;
+    }
+    // Ignore stalls (tab switches, first-frame shader work) so one long frame cannot drop quality.
+    if (document.visibilityState === 'hidden' || frameMs <= 0 || frameMs > 600) return;
+    d.ema = d.ema ? d.ema * 0.9 + frameMs * 0.1 : frameMs;
+    d.sinceCheck += frameMs;
+    if (d.sinceCheck < 1200) return;
+    const span = d.sinceCheck;
+    d.sinceCheck = 0;
+    if (d.ema > 24) { d.lowFor += span; d.highFor = 0; }
+    else if (d.ema < 17.5) { d.highFor += span; d.lowFor = 0; }
+    else { d.lowFor = 0; d.highFor = 0; }
+    let next = this.dynScale;
+    if (d.lowFor >= 2400 && this.dynScale > 0.6) { next = Math.max(0.6, this.dynScale - 0.15); d.lowFor = 0; d.highFor = 0; }
+    else if (d.highFor >= 6000 && this.dynScale < 1) { next = Math.min(1, this.dynScale + 0.1); d.highFor = 0; d.lowFor = 0; }
+    if (next !== this.dynScale) {
+      this.dynScale = Math.round(next * 100) / 100;
+      this._applyPixelRatio();
+    }
+  }
+
+  getDynamicState() {
+    return { allowed: this._dynamicAllowed(), scale: this.dynScale, emaMs: this._dyn.ema, pixelRatio: this.pixelRatio, basePixelRatio: this.basePixelRatio };
   }
 
   /** Apply graphics settings live. Safe to call repeatedly. */
@@ -163,7 +224,8 @@ export class WorldView {
     this.shadowsOn = g.shadows !== 'off';
     this.envScale = g.reflections === 'low' ? 0.35 : g.reflections === 'medium' ? 0.68 : 1.0;
     this.texAniso = g.textures === 'low' ? 1 : g.textures === 'medium' ? 4 : Math.min(8, this.maxAnisotropy);
-    this.pixelRatio = this._pixelRatioFor(g);
+    this.basePixelRatio = this._basePixelRatio(g);
+    this.pixelRatio = this.basePixelRatio * (this._dynamicAllowed() ? this.dynScale : 1);
     this.bloomEnabled = this.effects !== 'low';
     if (this.bloomPass) this.bloomPass.strength = this.bloomStrength;
     this.renderer.shadowMap.enabled = this.shadowsOn;
@@ -397,6 +459,7 @@ export class WorldView {
   }
 
   update(dt, orbitInput = 0) {
+    this._updateDynamicResolution();
     const t = performance.now() / 1000;
     if (this.mode === 'showroom' && this.showroom) {
       this.showroom.update(dt, orbitInput);

@@ -51,6 +51,7 @@ export class RaceManager {
     this.visualPitch = 0;
     this._boundKey = null;
     this.cine = null;
+    this.hitStop = 0; // game-feel: short physics freeze on heavy barrier contact (seconds, real time)
   }
 
   get save() { return this.saveManager.data; }
@@ -94,6 +95,7 @@ export class RaceManager {
     this.simTime = 0;
     this.countdown = COUNTDOWN_SECONDS;
     this.goFlash = 0;
+    this.hitStop = 0;
     this.distance = 0;
     this.driftScore = 0;
     this.driftRate = 0;
@@ -407,6 +409,7 @@ export class RaceManager {
       this.showState = this.show ? this.show.update(this.beatState) : null;
       this.lastSectionName = this.beatState?.section?.name || null;
     }
+    this.cb.onFeedback?.({ kind: 'go', tier: 'large' });
     this.cb.onGo?.();
   }
 
@@ -446,6 +449,21 @@ export class RaceManager {
     const drive = this.input.getDrive();
     if (drive.reset && !this.prevReset && this.state === 'running') this._resetToTrack();
     this.prevReset = drive.reset;
+
+    // Hit-stop (game-feel): a brief freeze on heavy barrier contact. The physics step and the
+    // race clock wait, while the camera (shake decay) and the HUD keep running in real time.
+    if (this.hitStop > 0) {
+      this.hitStop = Math.max(0, this.hitStop - stepDt);
+      if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - stepDt);
+      const info = {
+        countdown01: null, drifting: false, offRoad: false, steer: this.physics.steer,
+        fovBoost: this.showState?.fovBoost || 0, goKick: clamp(this.goFlash / 0.9, 0, 1)
+      };
+      this.cameraCtrl.update(stepDt, this.physics, info);
+      this._syncCarVisual(stepDt);
+      this._emitHud();
+      return;
+    }
 
     this.accumulator += stepDt;
     let steps = 0;
@@ -512,7 +530,8 @@ export class RaceManager {
           drifting: this.physics.driftActive,
           offRoad: this.physics.offRoad,
           steer: this.physics.steer,
-          fovBoost: this.showState?.fovBoost || 0
+          fovBoost: this.showState?.fovBoost || 0,
+          goKick: clamp(this.goFlash / 0.9, 0, 1)
         };
         this.cameraCtrl.update(stepDt, this.physics, info);
         this.view.setRaceState({
@@ -587,9 +606,12 @@ export class RaceManager {
       if (this.collisionCooldown <= 0) {
         this.collisions++;
         this.collisionCooldown = 0.35;
-        this.cameraCtrl.addShake(0.85);
+        // Medium feedback tier: trauma shake, a 55 ms hit-stop and an impact flash bundle.
+        this.cameraCtrl.addTrauma(0.55);
+        this.hitStop = Math.max(this.hitStop, 0.055);
         this.audio.sfx('collision');
         if (this.settings.vibration) this.input.rumble(0.85, 120);
+        this.cb.onFeedback?.({ kind: 'impact', tier: 'medium', collisions: this.collisions });
         this.cb.onCollision?.({ collisions: this.collisions });
         if (this.type === 'mission' && this.mission.failOnCollision) {
           this._fail('CONTACT DETECTED — RUN INVALID');
@@ -611,6 +633,7 @@ export class RaceManager {
         if (this.isMusic) this.musicScore += 300;
         this.audio.sfx('checkpoint');
         if (this.settings.vibration) this.input.rumble(0.25, 45);
+        this.cb.onFeedback?.({ kind: 'checkpoint', tier: 'small' });
         this.cb.onCheckpoint?.({ number: this.nextCpIndex, total: this.cpCount, splitMs, timeMs: this.simTime * 1000 });
       }
     }
@@ -628,6 +651,7 @@ export class RaceManager {
         this.lastLapStart = this.simTime;
         this.lapsDone++;
         if (!this.isMusic) {
+          this.cb.onFeedback?.({ kind: rounded <= this.bestLapMs ? 'best' : 'lap', tier: 'medium' });
           this.cb.onLap?.({ lap: this.lapsDone, total: this.laps, lapTimeMs: rounded, bestLapMs: this.bestLapMs });
           if (this.lapsDone >= this.laps) {
             this._finishRace();
@@ -669,6 +693,7 @@ export class RaceManager {
     this.lastProgress = this.locator.locate(p.position, loc.index).progress;
     this.wrongWayTime = 0;
     this.wrongWay = false;
+    this.hitStop = 0;
     this.cameraCtrl.snap(p);
     this.visualRoll = 0; this.visualPitch = 0;
     this.audio.sfx('back');
@@ -856,6 +881,7 @@ export class RaceManager {
     this.state = 'idle';
     this.paused = false;
     this.cine = null;
+    this.hitStop = 0;
     this.beatSync?.stop?.();
     this.audio.stopAllRaceAudio();
     this.audio.stopMusic();

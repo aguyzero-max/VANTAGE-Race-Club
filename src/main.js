@@ -143,6 +143,7 @@ class Game {
       onCheckpoint: (info) => { this.ui?.onCheckpoint(info); },
       onLap: (info) => { this.ui?.onLap(info); },
       onCollision: (info) => { this.ui?.onCollision(info); },
+      onFeedback: (info) => { this.ui?.onFeedback(info); },
       onReset: () => { this.ui?.onReset(); },
       onSection: (info) => { this.ui?.onSection(info); }
     };
@@ -182,7 +183,123 @@ class Game {
     window.addEventListener('pagehide', () => { this.saveManager.flush(); });
 
     requestAnimationFrame(this._loop);
-    this._runBootSplash();
+    this._bootSequence();
+  }
+
+  /**
+   * Boot order (VANTAGE 2.0): save gate (only when an old 1.0 save is waiting) -> Presents splash ->
+   * title. The gate runs while the splash is still plain black, so the transfer choice comes first.
+   */
+  async _bootSequence() {
+    try {
+      await this._runSaveGate();
+    } catch (err) {
+      console.warn('[VANTAGE] Save gate failed unexpectedly.', err);
+      this._saveGate = null;
+      this.ui.hideSaveGate();
+    }
+    // The gate may have replaced the profile (transfer, new save or offline play).
+    const save = this.saveManager.data;
+    this.audio.setVolumes(save.settings.audio);
+    this.input.setKeyBindings(save.settings.controls.keyboard);
+    this.input.setDriveOptions({ deadzone: save.settings.controls.deadzone, steerCurve: save.settings.controls.steerCurve });
+    this.view.applyGraphics(save.settings.graphics);
+    this.ui._creditsShown = null;
+    const view = getVehicleView(save, save.selectedVehicle) || getVehicleView(save, 'falcon_s');
+    if (view) this.view.showShowroom(view, 'menu');
+    this.ui.showBoot();
+    await this._runBootSplash();
+    this._bootDone = true;
+    // One-time notice about the loaded save (backup used, damaged auto set aside, newer version, offline).
+    const notice = this.saveManager.loadNotice;
+    if (notice && notice.text) {
+      this.saveManager.loadNotice = null;
+      const bad = notice.code === 'NEWER_VERSION' || notice.code === 'CORRUPT' || notice.code === 'OFFLINE' || notice.code === 'CORRUPT_JSON' || notice.code === 'CORRUPT_FORMAT' || notice.code === 'CHECKSUM';
+      this.ui.toast(notice.text, bad ? 'error' : 'info', 6000);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Save gate: an old 1.0 save was found before the opening splash
+  // ---------------------------------------------------------------------------------------
+  _runSaveGate() {
+    const sm = this.saveManager;
+    if (!sm.hasLegacyPending()) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      this._saveGate = { resolve, phase: 'choice', option: null, result: null, ran: false };
+      this.ui.showSaveGate({ phase: 'choice', summary: sm.inspectLegacy() });
+    });
+  }
+
+  /** Player chose 'transfer' (upgrade the old save) or 'fresh' (archive it and start a new save). */
+  saveGateChoose(option) {
+    const gate = this._saveGate;
+    if (!gate || gate.phase === 'progress') return;
+    if (option !== 'transfer' && option !== 'fresh') return;
+    this._runSaveGateOption(option);
+  }
+
+  async _runSaveGateOption(option) {
+    const gate = this._saveGate;
+    if (!gate) return;
+    gate.phase = 'progress';
+    gate.option = option;
+    this.audio.sfx('confirm');
+    this.ui.showSaveGate({ phase: 'progress', option });
+    const onStep = (step) => this.ui.updateSaveGateProgress(step);
+    // Let the progress panel paint before the first step starts.
+    await this._wait(80);
+    let res;
+    try {
+      res = option === 'transfer' ? await this.saveManager.transferLegacy(onStep) : await this.saveManager.startFresh(onStep);
+    } catch (err) {
+      console.warn('[VANTAGE] Save gate option failed unexpectedly.', err);
+      res = { ok: false, code: err?.code || 'UNKNOWN', reason: err?.message || 'The save could not be completed.' };
+    }
+    if (this._saveGate !== gate) return;
+    gate.result = res;
+    gate.ran = true;
+    if (res.ok) {
+      gate.phase = 'done';
+      this.audio.sfx('positive');
+      this.ui.showSaveGate({ phase: 'done', option, result: res });
+    } else {
+      gate.phase = 'error';
+      this.audio.sfx('error');
+      this.ui.showSaveGate({ phase: 'error', option, result: res });
+    }
+  }
+
+  saveGateRetry() {
+    const gate = this._saveGate;
+    if (!gate || gate.phase !== 'error' || !gate.option) return;
+    this._runSaveGateOption(gate.option);
+  }
+
+  saveGateOffline() {
+    const gate = this._saveGate;
+    if (!gate || gate.phase !== 'error') return;
+    this.saveManager.enterOfflineMode();
+    gate.phase = 'done';
+    this.saveGateContinue();
+  }
+
+  saveGateContinue() {
+    const gate = this._saveGate;
+    if (!gate || gate.phase === 'choice' || gate.phase === 'progress' || gate.phase === 'error') return;
+    this.audio.sfx('confirm');
+    this._saveGate = null;
+    this.ui.hideSaveGate();
+    if (gate.resolve) gate.resolve(true);
+  }
+
+  /** Called after a manual slot replaces the live profile (Settings -> Save Slots -> Load). */
+  afterProfileChange() {
+    this.saveManager.flush();
+    this.applySettings();
+    this._creditsShown = null;
+    this.syncShowroom(this._selectedVehicleView(), 'menu');
+    this.ui._renderChrome();
   }
 
   // ---------------------------------------------------------------------------------------
@@ -204,7 +321,7 @@ class Game {
     // Poll controller edges and keyboard menu events before anything consumes them.
     this.input.update();
     let events = this.input.consumeEvents();
-    if (events.length && !this.starting && !this.ui.loading && !this.ui.transitioning && !this.ui.splashing) {
+    if (events.length && !this.starting && !this.ui.loading && !this.ui.transitioning && (!this.ui.splashing || this.ui.saveGate)) {
       // In the garage, Q / E rotate the showroom camera. Do not let those keys switch class tabs.
       if (this.ui.screen === 'garage' && !this.ui.hudActive) {
         events = events.filter((ev) => !(ev.type === 'tab' && ev.source === 'key'));

@@ -33,6 +33,13 @@ const MIDI = (n) => 440 * Math.pow(2, (n - 69) / 12);
 const MENU_SEAM = 0.01;
 
 export class AudioManager {
+  // Menu, reward and UI effects play the same every time (no random pitch or level shift).
+  // Every other supplied effect (collision, checkpoint, go, ghost, beat...) gets a small variation.
+  static CLEAN_SFX = new Set([
+    'move', 'confirm', 'back', 'tab', 'lock', 'error', 'tick', 'scrollmoveclick', 'important', 'message',
+    'finish', 'achievement', 'champion', 'medal', 'cash', 'positive', 'unlock', 'rareUnlock', 'buy'
+  ]);
+
   constructor() {
     this.ctx = null;
     this.vol = { master: 0.8, music: 0.55, engine: 0.7, environment: 0.55, ui: 0.7 };
@@ -92,7 +99,16 @@ export class AudioManager {
       if (!AC) return false;
       const ctx = this.ctx = new AC();
       this.master = ctx.createGain();
-      this.master.connect(ctx.destination);
+      // Master safety limiter (audio-design): keeps summed peaks around -3 dBFS so stacked
+      // effects and music never clip. The mix itself sits below it.
+      this.limiter = ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -3;
+      this.limiter.knee.value = 6;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.002;
+      this.limiter.release.value = 0.12;
+      this.master.connect(this.limiter);
+      this.limiter.connect(ctx.destination);
       this.musicBus = ctx.createGain();
       this.engineBus = ctx.createGain();
       this.envBus = ctx.createGain();
@@ -125,12 +141,18 @@ export class AudioManager {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const v = this.vol;
+    // Slider-to-gain curve (audio-design): a 0..1 slider maps to gain^1.7, so the audible
+    // change spreads over the whole travel instead of bunching up at the bottom. 0 is true silence.
+    const curve = (x) => {
+      const n = Math.max(0, Math.min(1, Number(x) || 0));
+      return n <= 0 ? 0 : Math.pow(n, 1.7);
+    };
     const set = (node, value) => node.gain.setTargetAtTime(Math.max(0.0001, value), t, 0.03);
-    set(this.master, v.master);
-    set(this.musicBus, v.music);
-    set(this.engineBus, v.engine);
-    set(this.envBus, v.environment);
-    set(this.uiBus, v.ui);
+    set(this.master, curve(v.master));
+    set(this.musicBus, curve(v.music));
+    set(this.engineBus, curve(v.engine));
+    set(this.envBus, curve(v.environment));
+    set(this.uiBus, curve(v.ui));
   }
 
   setVolumes(audioSettings) {
@@ -393,8 +415,15 @@ export class AudioManager {
       }
       const src = this.ctx.createBufferSource();
       src.buffer = sample;
+      // Small pitch and level variation on repeated world / race effects so the same clip does
+      // not machine-gun. Menu and UI clicks stay exact.
+      if (!AudioManager.CLEAN_SFX.has(name)) {
+        src.playbackRate.value = 1 + (Math.random() * 2 - 1) * 0.04;
+      }
       const gain = this.ctx.createGain();
-      gain.gain.value = this.sfxGain.get(`sfx.${name}`) ?? 1;
+      let level = this.sfxGain.get(`sfx.${name}`) ?? 1;
+      if (!AudioManager.CLEAN_SFX.has(name)) level *= 1 + (Math.random() * 2 - 1) * 0.07;
+      gain.gain.value = level;
       src.connect(gain).connect(this.uiBus);
       src.onended = () => { if (this._activeSfx.get(name) === src) this._activeSfx.delete(name); };
       this._activeSfx.set(name, src);

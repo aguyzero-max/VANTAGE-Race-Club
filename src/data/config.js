@@ -119,9 +119,11 @@ export const CONFIG = {
   },
 
   defaultSettings: {
-    graphics: { resolution: 'auto', windowMode: 'windowed', vsync: true, fpsLimit: 0, shadows: 'high', reflections: 'high', textures: 'high', effects: 'high', antialiasing: true },
+    // dynamicResolution (2.0): with resolution 'auto', lower the 3D render scale in heavy scenes.
+    graphics: { resolution: 'auto', dynamicResolution: true, windowMode: 'windowed', vsync: true, fpsLimit: 0, shadows: 'high', reflections: 'high', textures: 'high', effects: 'high', antialiasing: true },
     audio: { master: 0.8, music: 0.55, engine: 0.7, environment: 0.55, ui: 0.7 },
-    gameplay: { steeringSensitivity: 1.0, cameraSensitivity: 1.0, cameraDistance: 6.6, cameraShake: 0.6, fov: 64, vibration: true },
+    // impactFlash (2.0): edge flashes for contact, GO, checkpoints and best laps.
+    gameplay: { steeringSensitivity: 1.0, cameraSensitivity: 1.0, cameraDistance: 6.6, cameraShake: 0.6, fov: 64, impactFlash: true, vibration: true },
     controls: { deadzone: 0.14, steerCurve: 1.35, keyboard: { throttle: 'KeyW', brake: 'KeyS', left: 'KeyA', right: 'KeyD', handbrake: 'Space', reset: 'KeyR' } }
   }
 };

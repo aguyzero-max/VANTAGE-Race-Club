@@ -13,7 +13,9 @@ export class CameraController {
     this.look = new THREE.Vector3();
     this.fov = settings.fov || 64;
     this.roll = 0;
-    this.shake = 0;
+    // Game-feel trauma model: triggers add trauma (0..1), shake uses trauma squared so small
+    // bumps stay subtle and big hits read strongly, and it decays in real time.
+    this.trauma = 0;
     this.time = 0;
     this.initialized = false;
     this.tmpOffset = new THREE.Vector3();
@@ -25,12 +27,18 @@ export class CameraController {
 
   setSettings(settings) { this.settings = settings; }
 
-  addShake(amount) { this.shake = Math.min(1.4, this.shake + amount); }
+  addShake(amount) { this.addTrauma(amount); }
+
+  /** Add trauma (0..1). Shake is trauma squared; the decay runs in real time, even during hit-stop. */
+  addTrauma(amount) {
+    const a = Number(amount) || 0;
+    if (a > 0) this.trauma = Math.min(1, this.trauma + a);
+  }
 
   snap(car) {
     this.initialized = false;
     this.roll = 0;
-    this.shake = 0;
+    this.trauma = 0;
     this.update(0.016, car, { countdown01: null });
   }
 
@@ -88,14 +96,17 @@ export class CameraController {
     }
 
     // info.fovBoost comes from the Music Rally show (for example the FRACTURE build in The Shattering Circle).
-    const targetFov = (g.fov || 64) + speedRatio * speedRatio * 9 + (info.drifting ? 1.4 : 0) + (info.fovBoost || 0);
+    // info.goKick is a short field-of-view punch on GO (fades with the GO flash).
+    const targetFov = (g.fov || 64) + speedRatio * speedRatio * 9 + (info.drifting ? 1.4 : 0) + (info.fovBoost || 0) + (info.goKick || 0) * 5;
     this.fov = damp(this.fov, targetFov, 3.4, dt);
 
-    // Controlled shake: small high-speed buzz plus decaying collision kicks.
+    // Controlled shake: small high-speed buzz plus trauma-based impact kicks (trauma squared).
+    // dt here is real frame time, so the decay keeps running while physics is frozen by hit-stop.
     const shakeSetting = clamp(Number(g.cameraShake) || 0, 0, 1);
-    this.shake = Math.max(0, this.shake - dt * 3.0);
-    const baseShake = shakeSetting * (0.006 + speedRatio * speedRatio * 0.024 + (info.offRoad ? 0.016 : 0));
-    const collisionShake = this.shake * 0.2 * (0.35 + shakeSetting * 0.65);
+    this.trauma = Math.max(0, this.trauma - dt * 1.8);
+    const kick = this.trauma * this.trauma;
+    const baseShake = shakeSetting * (0.005 + speedRatio * speedRatio * 0.022 + (info.offRoad ? 0.016 : 0));
+    const collisionShake = kick * 0.3 * (0.35 + shakeSetting * 0.65);
     const amp = Math.min(0.26, baseShake + collisionShake);
     const t = this.time;
     const sx = (Math.sin(t * 57.3) + Math.sin(t * 33.1 + 1.2)) * 0.5 * amp;
